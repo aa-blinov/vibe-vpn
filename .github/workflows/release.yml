@@ -47,7 +47,7 @@ jobs:
           sed -e "s/@VERSION@/${tag}/" -e "s/@ARCH@/${{ matrix.goarch }}/" \
             packaging/nfpm.yaml > /tmp/nfpm.yaml
           for pkg in deb rpm; do
-            go run github.com/goreleaser/nfpm/v2/cmd/nfpm@latest package \
+            go run github.com/goreleaser/nfpm/v2/cmd/nfpm@v2.44.1 package \
               --config /tmp/nfpm.yaml \
               --packager "${pkg}" \
               --target "dist/vibe-vpn-${tag}-${{ matrix.goarch }}.${pkg}"
