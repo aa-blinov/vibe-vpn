@@ -667,13 +667,6 @@ func (c *Client) ForceTransportError() {
 	}
 }
 
-func isIPv4(pkt []byte) bool {
-	if len(pkt) < 1 {
-		return false
-	}
-	return pkt[0]>>4 == 4
-}
-
 // allowsPacket reports whether pkt may enter the tunnel: IPv4 always, IPv6
 // only when the server assigned an IPv6 address.
 func (c *Client) allowsPacket(pkt []byte) bool {
