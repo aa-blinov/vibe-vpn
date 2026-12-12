@@ -28,6 +28,7 @@ const (
 type ServerConfig struct {
 	Keypair          *crypto.Keypair
 	Subnet           *net.IPNet
+	Subnet6          *net.IPNet // optional IPv6 subnet; nil disables IPv6 in the tunnel
 	MTU              int
 	Keepalive        time.Duration
 	SessionTimeout   time.Duration
@@ -53,10 +54,13 @@ type Manager struct {
 	cfg    ServerConfig
 	gw     net.IP
 	prefix int
+	gw6    net.IP
+	pfx6   int
 
 	mu       sync.Mutex
 	byID     map[uint32]*serverSession
 	byIP     map[[4]byte]*serverSession
+	byIP6    map[[16]byte]*serverSession
 	byStatic map[string]*serverSession
 	nextID   uint32
 
@@ -64,6 +68,7 @@ type Manager struct {
 	peers   map[string][]byte // client allowlist; empty = allow any
 
 	pool      *ipPool
+	pool6     *ipPool6
 	stats     ServerStats
 	dataPlane TUN
 
@@ -102,20 +107,50 @@ func NewManager(cfg ServerConfig) (*Manager, error) {
 	if cfg.MaxSessions <= 0 {
 		cfg.MaxSessions = DefaultMaxSessions
 	}
-	var cs [32]byte
-	rand.Read(cs[:])
-	return &Manager{
+	pool := newIPPool(cfg.Subnet)
+	// Clamp the session cap to what the subnet can actually address, and say
+	// so loudly: the historical defaults (1024 sessions on a /24) disagreed.
+	if cap := pool.capacity(); cfg.MaxSessions > cap {
+		if cfg.Log != nil {
+			cfg.Log.Printf("session: max_sessions %d exceeds subnet capacity %d; clamping (widen subnet or lower max_sessions)", cfg.MaxSessions, cap)
+		}
+		cfg.MaxSessions = cap
+	}
+	m := &Manager{
 		cfg:          cfg,
 		gw:           gw,
 		prefix:       ones,
 		byID:         make(map[uint32]*serverSession),
 		byIP:         make(map[[4]byte]*serverSession),
+		byIP6:        make(map[[16]byte]*serverSession),
 		byStatic:     make(map[string]*serverSession),
-		pool:         newIPPool(cfg.Subnet),
+		pool:         pool,
 		peers:        cfg.Peers,
-		cookieSecret: cs,
+		cookieSecret: [32]byte{},
 		cookieRate:   make(map[string]*rateBucket),
-	}, nil
+	}
+	if cfg.Subnet6 != nil && cfg.Subnet6.IP.To4() == nil {
+		ones6, bits6 := cfg.Subnet6.Mask.Size()
+		if bits6 != 128 || ones6 < 64 {
+			return nil, errors.New("session: subnet6 must be an IPv6 /64 or larger network")
+		}
+		m.pool6 = newIPPool6(cfg.Subnet6)
+		m.gw6 = m.pool6.gatewayIP()
+		m.pfx6 = ones6
+	}
+	var cs [32]byte
+	rand.Read(cs[:])
+	m.cookieSecret = cs
+	return m, nil
+}
+
+// Gateway6 returns the tunnel-side IPv6 address of the server, or nil when
+// IPv6 is disabled.
+func (m *Manager) Gateway6() net.IP {
+	if m.gw6 == nil {
+		return nil
+	}
+	return append(net.IP(nil), m.gw6...)
 }
 
 // requireCookie reports whether a handshake from the given client IP must
@@ -137,6 +172,19 @@ func (m *Manager) cookieFor(ip []byte) []byte {
 	win := time.Now().Unix() / cookieWindowSeconds
 	c := crypto.MakeCookie(m.cookieSecret[:], ip, win)
 	return c[:]
+}
+
+// cookieChallenge builds the wire challenge sent instead of handshake
+// message 2 when a client is rate limited: the 32-byte cookie followed by
+// random padding, for a total of 48 bytes — the same length as a real
+// message 2, so the challenge is not a length fingerprint.
+func (m *Manager) cookieChallenge(ip []byte) []byte {
+	out := make([]byte, protocol.CookieChallengeLen)
+	copy(out, m.cookieFor(ip))
+	// Trailing bytes are random filler only; the client ignores them.
+	filler := out[protocol.CookieLen:]
+	randRead(filler)
+	return out
 }
 
 // validCookie checks the cookie for the current or previous window.
@@ -261,9 +309,13 @@ func (m *Manager) adopt(s *serverSession) error {
 	defer m.mu.Unlock()
 	key := base64.RawStdEncoding.EncodeToString(s.clientKey)
 	if old := m.byStatic[key]; old != nil && old != s {
-		// Reconnect: reuse the previous address.
+		// Reconnect: reuse the previous addresses.
 		s.ip = old.ip
+		s.ip6 = old.ip6
 		m.byIP[[4]byte(s.ip)] = s
+		if s.ip6 != nil {
+			m.byIP6[[16]byte(s.ip6.To16())] = s
+		}
 		old.transferred = true
 		if old.cancel != nil {
 			old.cancel()
@@ -275,9 +327,20 @@ func (m *Manager) adopt(s *serverSession) error {
 			return err
 		}
 		s.ip = ip
+		if m.pool6 != nil {
+			ip6, err := m.pool6.alloc()
+			if err != nil {
+				m.pool.release(ip)
+				return err
+			}
+			s.ip6 = ip6
+		}
 	}
 	m.byStatic[key] = s
 	m.byIP[[4]byte(s.ip)] = s
+	if s.ip6 != nil {
+		m.byIP6[[16]byte(s.ip6.To16())] = s
+	}
 	m.stats.Handshakes.Add(1)
 	return nil
 }
@@ -298,6 +361,15 @@ func (m *Manager) remove(s *serverSession) {
 			m.pool.release(s.ip)
 		}
 	}
+	if s.ip6 != nil {
+		k6 := [16]byte(s.ip6.To16())
+		if m.byIP6[k6] == s {
+			delete(m.byIP6, k6)
+		}
+		if !s.transferred && m.pool6 != nil {
+			m.pool6.release(s.ip6)
+		}
+	}
 	if s.clientKey != nil {
 		key := base64.RawStdEncoding.EncodeToString(s.clientKey)
 		if m.byStatic[key] == s {
@@ -316,6 +388,17 @@ func (m *Manager) LookupIP(ip net.IP) *SessionView {
 		return nil
 	}
 	return &SessionView{sid: s.sid, ip: s.ip}
+}
+
+// LookupIP6 returns the session owning an IPv6 address, or nil.
+func (m *Manager) LookupIP6(ip net.IP) *SessionView {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.byIP6[[16]byte(ip.To16())]
+	if !ok || s.ip6 == nil {
+		return nil
+	}
+	return &SessionView{sid: s.sid, ip: s.ip6}
 }
 
 // SessionView is a read-only snapshot of a session for the data plane.
@@ -355,7 +438,7 @@ func (m *Manager) TunLoop(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		h, ok := ippkt.Parse(pkt)
+		h, ok := ippkt.ParseAny(pkt)
 		if !ok {
 			m.stats.Dropped.Add(1)
 			continue
@@ -363,7 +446,12 @@ func (m *Manager) TunLoop(ctx context.Context) {
 		if m.cfg.Pcap != nil {
 			m.cfg.Pcap.WritePacket(pkt)
 		}
-		v := m.LookupIP(h.Dst)
+		var v *SessionView
+		if h.Version == 6 {
+			v = m.LookupIP6(h.Dst)
+		} else {
+			v = m.LookupIP(h.Dst)
+		}
 		if v == nil {
 			m.stats.Dropped.Add(1)
 			continue
@@ -392,6 +480,7 @@ type serverSession struct {
 	clientKey   []byte
 	requestedIP net.IP
 	ip          net.IP
+	ip6         net.IP
 	tag         [4]byte
 
 	rekeyHs    *crypto.Handshake
@@ -588,16 +677,20 @@ func (s *serverSession) handshake1(data []byte) error {
 		data = data[:len(data)-protocol.CookieLen]
 	case hs1Len:
 	default:
-		return errFatal // malformed first message
+		// Black-hole behaviour: a malformed first frame is silently dropped
+		// and the session waits for the handshake timeout, instead of
+		// closing instantly — an instant close is itself a fingerprint on
+		// the raw (stream) transport, where a silent service looks alike.
+		return nil
 	}
 	ip := s.peerIP()
 	if ip != nil {
 		if cookie == nil {
 			if s.mgr.requireCookie(ip.String()) {
-				return s.sendRaw(s.mgr.cookieFor(ip))
+				return s.sendRaw(s.mgr.cookieChallenge(ip))
 			}
 		} else if !s.mgr.validCookie(ip, cookie) {
-			return s.sendRaw(s.mgr.cookieFor(ip))
+			return s.sendRaw(s.mgr.cookieChallenge(ip))
 		}
 	}
 
@@ -651,7 +744,10 @@ func (s *serverSession) handshake3(data []byte) error {
 	}
 	s.keys = newKeys(false, c2s, s2c)
 	s.hs = nil
-	s.encryptSend(protocol.MsgAssign, assignPayload(s.mgr.prefix, s.ip, s.mgr.gw))
+	s.encryptSend(protocol.MsgAssign, assignPayload(Assignment{
+		IP: s.ip, Gateway: s.mgr.gw, Prefix: s.mgr.prefix,
+		IP6: s.ip6, Gateway6: s.mgr.gw6, Prefix6: s.mgr.pfx6,
+	}))
 	return nil
 }
 
@@ -708,12 +804,17 @@ func (s *serverSession) handleData(pt []byte) error {
 		s.stats.PacketsDropped.Add(1)
 		return nil
 	}
-	h, ok := ippkt.Parse(pt)
+	h, ok := ippkt.ParseAny(pt)
 	if !ok {
 		s.stats.PacketsDropped.Add(1)
 		return nil
 	}
-	if !h.Src.Equal(s.ip) {
+	if h.Version == 6 {
+		if s.ip6 == nil || !h.Src.Equal(s.ip6) {
+			s.stats.PacketsDropped.Add(1)
+			return nil // spoofed source (or IPv6 disabled)
+		}
+	} else if !h.Src.Equal(s.ip) {
 		s.stats.PacketsDropped.Add(1)
 		return nil // spoofed source
 	}
@@ -858,4 +959,82 @@ func (p *ipPool) release(ip net.IP) {
 func (p *ipPool) prefixBits() int {
 	ones, _ := p.network.Mask.Size()
 	return ones
+}
+
+// capacity returns the number of client addresses the subnet can hand out
+// (all hosts minus network, broadcast and the gateway itself).
+func (p *ipPool) capacity() int {
+	ones := p.prefixBits()
+	if ones >= 31 {
+		return 0
+	}
+	n := (1 << (32 - ones)) - 3
+	if n < 0 {
+		return 0
+	}
+	return n
+}
+
+// ipPool6 allocates /128 client addresses sequentially inside an IPv6
+// subnet (typically a ULA /64). The gateway is network+1; clients start at
+// network+2. Sequential allocation keeps the state tiny and deterministic.
+type ipPool6 struct {
+	mu      sync.Mutex
+	network *net.IPNet
+	base    [16]byte
+	next    uint64
+	used    map[[16]byte]bool
+}
+
+func newIPPool6(n *net.IPNet) *ipPool6 {
+	var base [16]byte
+	copy(base[:], n.IP.To16())
+	return &ipPool6{network: n, base: base, used: make(map[[16]byte]bool)}
+}
+
+func (p *ipPool6) gatewayIP() net.IP {
+	return p.addrAt(1)
+}
+
+func (p *ipPool6) addrAt(i uint64) net.IP {
+	var b [16]byte
+	copy(b[:], p.base[:])
+	// Add i into the low 64 bits (subnets are /64 or larger here).
+	for j := 15; j >= 8 && i > 0; j-- {
+		sum := uint16(b[j]) + uint16(i&0xff)
+		b[j] = byte(sum)
+		carry := sum >> 8
+		i = (i >> 8) + uint64(carry)
+	}
+	return append(net.IP(nil), b[:]...)
+}
+
+func (p *ipPool6) alloc() (net.IP, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for {
+		p.next++
+		if p.next < 2 {
+			p.next = 2
+		}
+		ip := p.addrAt(p.next)
+		if !p.network.Contains(ip) {
+			return nil, errors.New("session: IPv6 subnet exhausted")
+		}
+		k := [16]byte(ip.To16())
+		if !p.used[k] {
+			p.used[k] = true
+			return ip, nil
+		}
+	}
+}
+
+func (p *ipPool6) release(ip net.IP) {
+	if ip == nil {
+		return
+	}
+	k := [16]byte(ip.To16())
+	p.mu.Lock()
+	delete(p.used, k)
+	p.mu.Unlock()
 }

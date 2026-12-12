@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "vibe-vpn: A Transport-Agnostic VPN Protocol with a Structureless Wire Format"
+abstract: "A research VPN prototype separating a Noise XK session layer from replaceable UDP, TLS and raw-TCP carriers, with a structureless AEAD wire format, dual-stack tunnelling, DNS through the tunnel, a fail-closed kill-switch and measured performance."
+authors:
+  - family-names: "Blinov"
+    given-names: "Alexander"
+repository-code: "https://github.com/aa-blinov/vibe-vpn"
+url: "https://aa-blinov.github.io/vibe-vpn/"
+license: "MIT"
+version: "0.2.0"
+date-released: "2026-12-12"
+keywords:
+  - "vpn"
+  - "noise-protocol"
+  - "traffic-analysis-resistance"
+  - "deep-packet-inspection"
+references:
+  - title: "The Noise Protocol Framework"
+    authors:
+      - family-names: "Perrin"
+        given-names: "Trevor"
+    year: 2018
+  - title: "WireGuard: Fast, Modern, Secure VPN Tunnel"
+    authors:
+      - family-names: "Donenfeld"
+        given-names: "Jason A."
+    year: 2017

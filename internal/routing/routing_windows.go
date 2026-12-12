@@ -4,6 +4,7 @@ package routing
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net"
 	"os/exec"
@@ -76,10 +77,55 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 	return run("route", "add", "0.0.0.0", "mask", "0.0.0.0", gw.String(), "metric", "5")
 }
 
+// SetupServerTUN6 is not used on Windows (the server is Linux-only).
+func SetupServerTUN6(name string, addr net.IP, prefix int) error { return nil }
+
+// SetupClientTUN6 assigns the client's IPv6 address and adds an IPv6 default
+// route through the tunnel. A no-op when IPv6 is not assigned.
+func SetupClientTUN6(name string, ip6, gw6 net.IP, prefix int) error {
+	if ip6 == nil || gw6 == nil {
+		return nil
+	}
+	if err := run("netsh", "interface", "ipv6", "set", "address",
+		"name="+name, "address="+fmt.Sprintf("%s/%d", ip6.String(), prefix)); err != nil {
+		return err
+	}
+	return run("netsh", "interface", "ipv6", "add", "route",
+		"::/0", "name="+name, "next_hop="+gw6.String(), "metric=5")
+}
+
+// SetupClientDNS points the interface's DNS at the tunnel gateway.
+func SetupClientDNS(name string, dnsIP net.IP) error {
+	if dnsIP == nil {
+		return nil
+	}
+	return run("netsh", "interface", "ip", "set", "dns",
+		"name="+name, "static", dnsIP.String())
+}
+
 // EnableIPForward is a no-op on Windows clients.
 func EnableIPForward() error { return nil }
+
+// EnableIPForward6 is a no-op on Windows clients.
+func EnableIPForward6() error { return nil }
 
 // SetupServerNAT is not supported on Windows (the server is Linux-only).
 func SetupServerNAT(subnet, outIf string) error {
 	return nil
 }
+
+// ErrKillSwitchUnsupported is returned on Windows: a correct fail-closed
+// kill-switch there needs a WFP callout/filter by tunnel interface, which
+// netsh advfirewall cannot express (its allow rules match by address/program
+// only, so a blockoutbound policy would also block traffic that legitimately
+// exits via the Wintun adapter). Rather than silently pretending to protect,
+// SetupKillSwitch reports unsupported and the caller logs and continues.
+var ErrKillSwitchUnsupported = errors.New("routing: kill-switch not supported on Windows (needs a WFP filter driver)")
+
+// SetupKillSwitch is unsupported on Windows (see ErrKillSwitchUnsupported).
+func SetupKillSwitch(tunName string, serverIPs []string) error {
+	return ErrKillSwitchUnsupported
+}
+
+// RemoveKillSwitch is a no-op on Windows (nothing was installed).
+func RemoveKillSwitch() error { return nil }

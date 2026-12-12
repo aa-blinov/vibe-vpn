@@ -53,6 +53,8 @@ func main() {
 		err = runCertgen(os.Args[2:])
 	case "setup":
 		err = runSetup(os.Args[2:])
+	case "enroll":
+		err = runEnroll(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "quick":
@@ -83,6 +85,8 @@ Usage:
   vibe-vpn setup server -out dir -domain vpn.example.com [--tls-listen 0.0.0.0:443] [--raw-listen 0.0.0.0:4444]
   vibe-vpn setup client -out dir -server host:443 -peer <server-dir> [--raw-server host:4444]
                                             generate keys, certificate and configs
+  vibe-vpn enroll -config server.yaml -out dir -server host:443
+                                            generate a client key, allowlist it on the server, write client config
   ./vibe-vpn.sh server|client                interactive setup
   vibe-vpn version                               print the version
   vibe-vpn certgen -out server -cn vpn.example.com

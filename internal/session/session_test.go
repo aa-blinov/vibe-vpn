@@ -172,9 +172,9 @@ func newTestClient(t testing.TB, srv *testServer, kp *crypto.Keypair, serverPub 
 	ctun := newFakeTUN()
 	assigned := make(chan net.IP, 4)
 	ctx, cancel := context.WithCancel(context.Background())
-	go client.Run(ctx, ctun, func(ip, _ net.IP, _ int) {
+	go client.Run(ctx, ctun, func(a Assignment) {
 		select {
-		case assigned <- ip:
+		case assigned <- a.IP:
 		default:
 		}
 	})
@@ -447,10 +447,11 @@ func TestMalformedPacketDropped(t *testing.T) {
 		}
 	}
 
+	// Malformed first frames are silently dropped (black-hole): the junk
+	// session slot lingers until the handshake timeout (2s in this fixture),
+	// but the real session must survive throughout.
 	time.Sleep(300 * time.Millisecond)
-	if srv.mgr.Active() != 1 {
-		t.Fatalf("malformed traffic killed the session: active=%d", srv.mgr.Active())
-	}
+	waitFor(t, "junk session to expire", func() bool { return srv.mgr.Active() == 1 })
 
 	// The session still works.
 	injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte("alive"))
@@ -577,9 +578,9 @@ func memClient(t testing.TB, srv *memTransport, cfg ClientConfig) (*Client, *mem
 	ctun := newFakeTUN()
 	assigned := make(chan net.IP, 4)
 	ctx, cancel := context.WithCancel(context.Background())
-	go client.Run(ctx, ctun, func(ip, _ net.IP, _ int) {
+	go client.Run(ctx, ctun, func(a Assignment) {
 		select {
-		case assigned <- ip:
+		case assigned <- a.IP:
 		default:
 		}
 	})
@@ -747,9 +748,9 @@ func TestClientServerOverTLS(t *testing.T) {
 	ctun := newFakeTUN()
 	assigned := make(chan net.IP, 4)
 	cctx, ccancel := context.WithCancel(context.Background())
-	go client.Run(cctx, ctun, func(ip, _ net.IP, _ int) {
+	go client.Run(cctx, ctun, func(a Assignment) {
 		select {
-		case assigned <- ip:
+		case assigned <- a.IP:
 		default:
 		}
 	})
@@ -816,9 +817,9 @@ func TestClientServerOverRaw(t *testing.T) {
 	ctun := newFakeTUN()
 	assigned := make(chan net.IP, 4)
 	cctx, ccancel := context.WithCancel(context.Background())
-	go client.Run(cctx, ctun, func(ip, _ net.IP, _ int) {
+	go client.Run(cctx, ctun, func(a Assignment) {
 		select {
-		case assigned <- ip:
+		case assigned <- a.IP:
 		default:
 		}
 	})

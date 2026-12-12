@@ -21,8 +21,12 @@ import (
 	"crypto/x509"
 	"errors"
 	"io"
+	"mime"
 	"net"
 	"os"
+	"path"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -127,9 +131,10 @@ func dialLegacy(addr, serverName string, roots *x509.CertPool, insecure bool) (t
 // Server is a TLS listener that routes connections to the tunnel or to a fake
 // HTTP response.
 type Server struct {
-	ln     net.Listener
-	mu     sync.Mutex
-	onConn func(transport.Transport) bool
+	ln       net.Listener
+	mu       sync.Mutex
+	onConn   func(transport.Transport) bool
+	fakeRoot string
 }
 
 // Listen starts a TLS listener on addr using the given certificate and key.
@@ -159,6 +164,14 @@ func (s *Server) SetOnConn(fn func(transport.Transport) bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.onConn = fn
+}
+
+// SetFakeRoot installs a static-file directory served to non-tunnel
+// connections (browsers and probes). Empty keeps the built-in stub page.
+func (s *Server) SetFakeRoot(dir string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.fakeRoot = dir
 }
 
 // Addr returns the address the server is bound to.
@@ -206,8 +219,13 @@ func (s *Server) handleConn(raw net.Conn) {
 		s.acceptTunnel(tconn, r)
 		return
 	}
-	// Anything else sees a normal web endpoint.
-	serveFakeHTTP(tconn, r)
+	// Anything else sees a normal web endpoint. The four magic bytes we
+	// consumed are the start of the request line; hand them to the HTTP
+	// responder so it can route on the requested path.
+	s.mu.Lock()
+	root := s.fakeRoot
+	s.mu.Unlock()
+	serveFakeHTTP(tconn, r, magic, root)
 }
 
 func (s *Server) acceptTunnel(tconn *tls.Conn, r *bufio.Reader) {
@@ -220,20 +238,59 @@ func (s *Server) acceptTunnel(tconn *tls.Conn, r *bufio.Reader) {
 	}
 }
 
-// serveFakeHTTP answers a minimal HTTP response so the port behaves like a
-// regular HTTPS server for browsers and probes.
-func serveFakeHTTP(conn net.Conn, r *bufio.Reader) {
+const maxFakeFile = 1 << 20 // 1 MiB cap on a served fake-site file
+
+// serveFakeHTTP answers an HTTP response so the port behaves like a regular
+// HTTPS server for browsers and probes. With a fake root configured it
+// serves the requested static file (index.html for "/"); otherwise a small
+// built-in stub page. The first four bytes of the request were consumed by
+// the tunnel-magic check and are passed in prefix.
+func serveFakeHTTP(conn net.Conn, r *bufio.Reader, prefix []byte, root string) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-	buf := make([]byte, 1024)
-	_, _ = r.Read(buf) // consume the request (or wait briefly for a probe)
-	body := "<html><body>It works.</body></html>"
+	buf := make([]byte, 8192)
+	n, _ := r.Read(buf) // consume the request (or wait briefly for a probe)
+	reqLine := string(prefix) + string(buf[:n])
+	body, ctype := fakeBody(reqLine, root)
 	resp := "HTTP/1.1 200 OK\r\n" +
-		"Content-Type: text/html; charset=utf-8\r\n" +
+		"Content-Type: " + ctype + "\r\n" +
 		"Content-Length: " + itoa(len(body)) + "\r\n" +
 		"Connection: close\r\n\r\n" +
 		body
 	_, _ = conn.Write([]byte(resp))
+}
+
+// fakeBody resolves an HTTP request line against the fake root. Only GET
+// and HEAD are file-served; everything else (and any miss) gets the stub.
+// Path traversal outside the root is impossible by construction: the clean
+// path is joined and then required to stay inside the root.
+func fakeBody(reqLine, root string) (body, ctype string) {
+	stub := "<html><body>It works.</body></html>"
+	if root == "" {
+		return stub, "text/html; charset=utf-8"
+	}
+	fields := strings.Fields(reqLine)
+	if len(fields) < 2 || (fields[0] != "GET" && fields[0] != "HEAD") {
+		return stub, "text/html; charset=utf-8"
+	}
+	p := path.Clean("/" + fields[1])
+	if p == "/" {
+		p = "/index.html"
+	}
+	full := filepath.Join(root, filepath.FromSlash(strings.TrimPrefix(p, "/")))
+	rel, err := filepath.Rel(root, full)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return stub, "text/html; charset=utf-8"
+	}
+	raw, err := os.ReadFile(full) // #nosec G304 -- path is confined to the operator's fake root above
+	if err != nil || len(raw) > maxFakeFile {
+		return stub, "text/html; charset=utf-8"
+	}
+	ct := mime.TypeByExtension(filepath.Ext(full))
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	return string(raw), ct
 }
 
 func itoa(n int) string {

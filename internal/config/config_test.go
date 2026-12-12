@@ -52,7 +52,7 @@ func TestLoadServer(t *testing.T) {
 	if s.Listen != "0.0.0.0:4433" {
 		t.Fatalf("default listen = %q", s.Listen)
 	}
-	if s.Subnet != "10.77.0.0/24" {
+	if s.Subnet != DefaultSubnet {
 		t.Fatalf("default subnet = %q", s.Subnet)
 	}
 	if s.Interface != "vpn0" {
@@ -117,15 +117,18 @@ func TestServerValidate(t *testing.T) {
 
 func TestValidateTransport(t *testing.T) {
 	for _, sel := range []string{"", "udp", "tls", "raw"} {
-		if err := validateTransport(sel, true); err != nil {
+		if err := validateTransport(sel, true, true); err != nil {
 			t.Fatalf("%q: %v", sel, err)
 		}
 	}
-	if err := validateTransport("quic", true); err == nil {
+	if err := validateTransport("quic", true, true); err == nil {
 		t.Fatal("unknown transport should fail")
 	}
-	if err := validateTransport("tls", false); err == nil {
+	if err := validateTransport("tls", false, true); err == nil {
 		t.Fatal("tls transport without a tls section should fail")
+	}
+	if err := validateTransport("raw", true, false); err == nil {
+		t.Fatal("raw transport without a raw endpoint should fail")
 	}
 }
 

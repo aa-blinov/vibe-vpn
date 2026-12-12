@@ -45,7 +45,7 @@ setup_server() {
   ask DOMAIN "Domain name (or public IP) of this server" ""
   ask TLS_PORT "TLS listen port" "443"
   ask OUT "Output directory" "/etc/vibe-vpn-server"
-  ask SUBNET "Tunnel subnet" "10.77.0.0/24"
+  ask SUBNET "Tunnel subnet" "10.77.0.0/16"
 
   local raw_args=()
   if yesno "Also enable an obfs4-style raw TCP fallback port (extra resilience)?" n; then

@@ -10,7 +10,7 @@ all of it.
 
 ```bash
 make build         # build ./bin/vibe-vpn
-make test          # go test -count=1 ./internal/...
+make test          # go test -count=1 ./internal/... ./cmd/...
 make cover         # the same suite with per-package coverage
 make vet           # go vet ./...
 make fmt           # gofmt over every package
@@ -49,22 +49,18 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 
 ## Traps
 
-- **The transport selector does not select the transport.** In
-  `cmd/vpn/client.go`, `clientDial` puts the TLS carrier first whenever the
-  config has a `tls:` section, and it drops the UDP fallback only when
-  `transport` is `raw` or `tls`. A config with `transport: udp` and a
-  `tls:` section still dials TLS first. The UDP fallback also points at the
-  same `server:` address and port as the TLS primary, while the generated
-  server config listens for UDP on `:4433` and the generated client points
-  its fallback at `:443`, so that fallback only connects once both
-  listeners sit on the same port.
+- **An explicit transport selector selects exactly that carrier.** In
+  `cmd/vpn/client.go`, `transportPlan` returns only the selected carrier
+  (`udp` never dials TLS even with a `tls:` section); an empty selector
+  keeps the TLS -> raw -> UDP chain. The UDP leg dials `udp_server` when
+  set, otherwise `server:`; generated clients carry `udp_server` from the
+  `udp_port` in `peer.txt` because the generated server listens for UDP on
+  `:4433` and TLS on `:443`. `servedTransports` mirrors this on the server.
 - **The first handshake message carries the session tag, not an address.**
-  The comment above `crypto.Handshake` still says "payload: requested
-  client IP" and "assigned client IP", which is stale. The client sends 4
-  random bytes (`randomTag`), the server rejects a first message whose
-  payload is not exactly 4 bytes, and the tunnel address arrives later in
-  the `assign` frame. Changing the payload length changes the two length
-  constants in `handshake1` as well.
+  The client sends 4 random bytes (`randomTag`), the server rejects a first
+  message whose payload is not exactly 4 bytes, and the tunnel address
+  arrives later in the `assign` frame. Changing the payload length changes
+  the two length constants in `handshake1` as well.
 - **The length of the first handshake message is the cookie discriminator.**
   `handshake1` accepts 52 bytes, or 84 with a 32-byte cookie appended, and
   closes the session for anything else. More than 20 handshakes from one
@@ -72,10 +68,9 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   client appends to message 1 and resends.
 - **The replay window advances only after the AEAD authenticates.**
   `Keys.open` in `internal/session/session.go` opens the frame first, then
-  calls `replay.Check` and `replay.Add`. The comment on `protocol.ReplayWindow`
-  says the caller must check before decrypting, which is not what the code
-  does; the code order is the safe one, and `docs/protocol.md` states the
-  invariant as IV2.
+  calls `replay.Check` and `replay.Add`. The sequence number lives inside
+  the ciphertext, so it cannot be checked before decryption; the code order
+  is the safe one, and `docs/protocol.md` states the invariant as IV2.
 - **The wire sequence number is 32 bits and it lives inside the
   ciphertext.** `maxWireSeq` forces a rekey before the counter wraps, and
   that guard fires whatever `rekey_after_packets` says. A rekey that fails
@@ -115,16 +110,12 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 - **Routing is done by running `ip`, `sysctl` and `nft`, not by netlink.**
   The host needs iproute2 and nftables, the calls are idempotent, and
   every function returns an error the caller only warns about.
-- **`make test` runs `./internal/...` and nothing else.** The test in
-  `cmd/vpn/server_test.go` is not covered by `make test` or by CI; run
-  `go test ./cmd/...` yourself. The `session.test` binary at the root of
-  the repository is a committed test binary, 11.8 MB, whose name matches
-  `go test -c ./internal/session`; no Makefile target produces it and
-  `.gitignore` does not cover it.
-- **`Dockerfile.server` builds a package path that does not exist.** It runs
-  `go build ./cmd/vibe-vpn`, but the package is `./cmd/vpn`.
-  `Dockerfile.client` has the right path. Fix the Dockerfile rather than
-  moving the package.
+- **`make test` runs `./internal/... ./cmd/...`.** Keep it that way: the
+  tests in `cmd/vpn/` (transport selector, generated setup pair) are part
+  of the suite. The stray `session.test` binary that was committed at the
+  repository root is removed from the index and `*.test` is gitignored.
+- **`Dockerfile.server` builds `./cmd/vpn`.** Keep the package path as is;
+  fix the Dockerfile rather than moving the package.
 - **Windows never sees the POSIX signals.** `cmd/vpn/signals_windows.go`
   returns channels that never fire, so `SIGUSR1` and `SIGHUP` do nothing
   there. The desync integration is Linux-only as well, because it drives
@@ -149,8 +140,10 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 - **The dependency list is short on purpose.** `flynn/noise`, `utls`,
   `x/crypto`, `x/sys`, `x/term`, `yaml.v3`, and `wintun` for Windows.
   Anything else needs a reason written down next to it.
-- **IPv4 only.** A packet that is not IPv4 is dropped and counted, on both
-  sides.
+- **Dual-stack.** IPv4 and IPv6 packets are tunnelled; the server verifies
+  the source address against the assigned address in both families. IPv6 is
+  only assigned when the server has a `subnet6` (assign frame v2; v1
+  IPv4-only assignments are still parsed).
 - **Do not add a plaintext header, a version byte or a fixed magic to a
   session frame.** The whole point of the framing layer is that a passive
   observer sees random bytes.

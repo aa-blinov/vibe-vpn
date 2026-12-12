@@ -16,6 +16,7 @@ import (
 	"github.com/aa-blinov/vibe-vpn/internal/config"
 	"github.com/aa-blinov/vibe-vpn/internal/crypto"
 	"github.com/aa-blinov/vibe-vpn/internal/ctl"
+	"github.com/aa-blinov/vibe-vpn/internal/dnsproxy"
 	"github.com/aa-blinov/vibe-vpn/internal/framing"
 	"github.com/aa-blinov/vibe-vpn/internal/metrics"
 	"github.com/aa-blinov/vibe-vpn/internal/pcap"
@@ -38,7 +39,7 @@ func runServer(args []string) error {
 	sTLSListen := fs.String("tls-listen", "0.0.0.0:443", "auto-setup: TLS listen address")
 	sListen := fs.String("listen", "0.0.0.0:4433", "auto-setup: UDP listen (unused with TLS)")
 	sRawListen := fs.String("raw-listen", "", "auto-setup: also listen on this obfs4-style raw TCP port")
-	sSubnet := fs.String("subnet", "10.77.0.0/24", "auto-setup: tunnel subnet")
+	sSubnet := fs.String("subnet", config.DefaultSubnet, "auto-setup: tunnel subnet")
 	sIface := fs.String("interface", "vpn0", "auto-setup: server tun interface")
 	sOut := fs.String("out", "./vibe-vpn-server", "auto-setup: output directory")
 	_ = fs.Parse(args)
@@ -81,6 +82,13 @@ func runServer(args []string) error {
 	if err != nil {
 		return err
 	}
+	var subnet6 *net.IPNet
+	if sc.Subnet6 != "" {
+		subnet6, err = parseCIDR(sc.Subnet6)
+		if err != nil {
+			return fmt.Errorf("subnet6: %w", err)
+		}
+	}
 	peers, err := parsePeers(sc.Peers)
 	if err != nil {
 		return err
@@ -97,10 +105,24 @@ func runServer(args []string) error {
 	if err := routing.EnableIPForward(); err != nil {
 		logger.Printf("warning: enable ip_forward: %v", err)
 	}
+	if subnet6 != nil {
+		if err := routing.EnableIPForward6(); err != nil {
+			logger.Printf("warning: enable ipv6 forwarding: %v", err)
+		}
+	}
 	ones, _ := subnet.Mask.Size()
 	gw := gatewayIP(subnet)
 	if err := routing.SetupServerTUN(iface.Name(), gw, ones, sc.MTU); err != nil {
 		logger.Printf("warning: server tun setup: %v (run the ip commands manually, see README)", err)
+	}
+	if subnet6 != nil {
+		gw6 := gatewayIP6(subnet6)
+		ones6, _ := subnet6.Mask.Size()
+		if err := routing.SetupServerTUN6(iface.Name(), gw6, ones6); err != nil {
+			logger.Printf("warning: server tun IPv6 setup: %v (run the ip -6 commands manually, see README)", err)
+		} else {
+			logger.Printf("IPv6 tunnel gateway %s/%d on %s", gw6, ones6, iface.Name())
+		}
 	}
 	if sc.NAT && !*noNAT {
 		if err := routing.SetupServerNAT(subnet.String(), sc.OutboundInterface); err != nil {
@@ -113,6 +135,7 @@ func runServer(args []string) error {
 	mgr, err := session.NewManager(session.ServerConfig{
 		Keypair:          kp,
 		Subnet:           subnet,
+		Subnet6:          subnet6,
 		MTU:              sc.MTU,
 		Keepalive:        time.Duration(sc.Keepalive) * time.Second,
 		SessionTimeout:   time.Duration(sc.SessionTimeout) * time.Second,
@@ -126,6 +149,19 @@ func runServer(args []string) error {
 		return err
 	}
 	mgr.SetTUN(iface)
+
+	// Optional DNS forwarder on the tunnel gateway: clients resolving via
+	// the gateway get answers from the configured upstream, through us.
+	if sc.DNS != "" {
+		dnsAddr := net.JoinHostPort(gw.String(), "53")
+		dnsSrv, err := dnsproxy.Listen(dnsAddr, sc.DNS)
+		if err != nil {
+			logger.Printf("warning: DNS proxy on %s: %v (clients keep their own resolver)", dnsAddr, err)
+		} else {
+			defer dnsSrv.Close()
+			logger.Printf("DNS proxy on %s forwarding to %s", dnsSrv.Addr(), sc.DNS)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -222,8 +258,11 @@ func runServer(args []string) error {
 	}
 	defer closeAll()
 
-	serveUDP := sc.Transport != "raw" && sc.Transport != "tls"
-	if serveUDP && sc.Listen != "" {
+	served := servedTransports(sc)
+	serveUDP := served["udp"]
+	serveTLS := served["tls"]
+	serveRaw := served["raw"]
+	if serveUDP {
 		us, err := udp.Listen(sc.Listen)
 		if err != nil {
 			return err
@@ -234,16 +273,20 @@ func runServer(args []string) error {
 		})
 		logger.Printf("udp listening on %s (subnet %s)", sc.Listen, subnet)
 	}
-	if sc.TLS != nil {
+	if serveTLS {
 		ts, err := tlsx.Listen(sc.TLS.Listen, sc.TLS.Cert, sc.TLS.Key)
 		if err != nil {
 			return err
 		}
 		listeners = append(listeners, ts)
 		ts.SetOnConn(onConn)
+		if sc.TLS.FakeRoot != "" {
+			ts.SetFakeRoot(sc.TLS.FakeRoot)
+			logger.Printf("tls probe site served from %s", sc.TLS.FakeRoot)
+		}
 		logger.Printf("tls listening on %s (subnet %s)", sc.TLS.Listen, subnet)
 	}
-	if sc.Raw != nil {
+	if serveRaw {
 		rs, err := rawtcp.Listen(sc.Raw.Listen)
 		if err != nil {
 			return err
@@ -291,6 +334,18 @@ func runServer(args []string) error {
 	return nil
 }
 
+// servedTransports lists the listeners a server config enables. An explicit
+// transport selects exactly that listener; an empty selector serves every
+// configured listener at once (the generated setup). Pure, for testing.
+func servedTransports(sc *config.Server) map[string]bool {
+	sel := sc.Transport
+	return map[string]bool{
+		"udp": (sel == "" || sel == "udp") && sc.Listen != "",
+		"tls": (sel == "" || sel == "tls") && sc.TLS != nil,
+		"raw": (sel == "" || sel == "raw") && sc.Raw != nil,
+	}
+}
+
 func parseCIDR(s string) (*net.IPNet, error) {
 	_, n, err := net.ParseCIDR(s)
 	if err != nil {
@@ -317,5 +372,13 @@ func gatewayIP(n *net.IPNet) net.IP {
 	g := make(net.IP, 4)
 	copy(g, ip)
 	g[3]++
+	return g
+}
+
+// gatewayIP6 returns the first host address of an IPv6 subnet (network+1),
+// matching session.ipPool6's gateway convention.
+func gatewayIP6(n *net.IPNet) net.IP {
+	g := append(net.IP(nil), n.IP.To16()...)
+	g[15]++
 	return g
 }

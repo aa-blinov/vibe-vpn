@@ -30,6 +30,12 @@ const (
 // CookieLen is the size of an anti-DoS handshake cookie.
 const CookieLen = 32
 
+// CookieChallengeLen is the wire size of a cookie challenge. It is padded to
+// match a Noise XK message 2 (32-byte ephemeral + 16-byte AEAD tag = 48), so
+// an active prober cannot distinguish a rate-limit challenge from a normal
+// handshake reply by length alone.
+const CookieChallengeLen = 48
+
 // MaxWire is the largest datagram body the protocol will produce.
 const MaxWire = 65507
 

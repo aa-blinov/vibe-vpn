@@ -158,20 +158,73 @@ func makePadding(n int) []byte {
 	return b
 }
 
-func assignPayload(prefix int, ip, gw net.IP) []byte {
-	b := make([]byte, 9)
-	b[0] = byte(prefix) // #nosec G115 -- prefix is the subnet mask bit count (<= 32)
-	copy(b[1:5], ip.To4())
-	copy(b[5:9], gw.To4())
+// Assignment is the tunnel addressing handed to the client in the first
+// encrypted frame. IPv6 fields are zero when the server has no IPv6 subnet.
+type Assignment struct {
+	IP       net.IP
+	Gateway  net.IP
+	Prefix   int
+	IP6      net.IP
+	Gateway6 net.IP
+	Prefix6  int
+}
+
+// assignPayload builds the v2 assignment shared by both peers:
+//
+//	[prefix4:1][ip4:4][gw4:4][prefix6:1][ip6:16][gw6:16]
+//
+// v1 (9-byte, IPv4-only) payloads from older servers are still accepted by
+// parseAssign for interoperability within a mixed deployment.
+func assignPayload(a Assignment) []byte {
+	b := make([]byte, 42)
+	b[0] = byte(a.Prefix) // #nosec G115 -- prefix is the subnet mask bit count (<= 32)
+	copy(b[1:5], a.IP.To4())
+	copy(b[5:9], a.Gateway.To4())
+	b[9] = byte(a.Prefix6) // #nosec G115 -- IPv6 prefix bit count (<= 128)
+	if a.IP6 != nil {
+		copy(b[10:26], a.IP6.To16())
+	}
+	if a.Gateway6 != nil {
+		copy(b[26:42], a.Gateway6.To16())
+	}
 	return b
 }
 
-func parseAssign(b []byte) (prefix int, ip, gw net.IP, err error) {
-	if len(b) != 9 {
-		return 0, nil, nil, errors.New("session: malformed assignment")
+func parseAssign(b []byte) (Assignment, error) {
+	switch len(b) {
+	case 9: // v1, IPv4 only
+		a := Assignment{
+			Prefix:  int(b[0]),
+			IP:      net.IP(append([]byte(nil), b[1:5]...)),
+			Gateway: net.IP(append([]byte(nil), b[5:9]...)),
+		}
+		return a, nil
+	case 42: // v2, dual-stack
+		a := Assignment{
+			Prefix:  int(b[0]),
+			IP:      net.IP(append([]byte(nil), b[1:5]...)),
+			Gateway: net.IP(append([]byte(nil), b[5:9]...)),
+			Prefix6: int(b[9]),
+		}
+		if ip6 := b[10:26]; !isZeroIP(ip6) {
+			a.IP6 = append(net.IP(nil), ip6...)
+		}
+		if gw6 := b[26:42]; !isZeroIP(gw6) {
+			a.Gateway6 = append(net.IP(nil), gw6...)
+		}
+		if a.IP6 == nil {
+			a.Prefix6 = 0
+		}
+		return a, nil
 	}
-	prefix = int(b[0])
-	ip = net.IP(append([]byte(nil), b[1:5]...))
-	gw = net.IP(append([]byte(nil), b[5:9]...))
-	return prefix, ip, gw, nil
+	return Assignment{}, errors.New("session: malformed assignment")
+}
+
+func isZeroIP(b []byte) bool {
+	for _, c := range b {
+		if c != 0 {
+			return false
+		}
+	}
+	return true
 }

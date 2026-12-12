@@ -52,6 +52,9 @@ type Client struct {
 	ip     net.IP
 	gw     net.IP
 	prefix int
+	ip6    net.IP
+	gw6    net.IP
+	pfx6   int
 
 	requestedIP net.IP
 	connected   bool
@@ -101,13 +104,38 @@ func (c *Client) Gateway() net.IP {
 // Prefix returns the subnet prefix assigned by the server.
 func (c *Client) Prefix() int { return c.prefix }
 
+// IP6 returns the assigned IPv6 address, or nil when the server has no
+// IPv6 subnet. The returned slice is a copy.
+func (c *Client) IP6() net.IP {
+	if c.ip6 == nil {
+		return nil
+	}
+	return append(net.IP(nil), c.ip6...)
+}
+
+// Gateway6 returns the tunnel-side IPv6 gateway, or nil if IPv6 is disabled.
+func (c *Client) Gateway6() net.IP {
+	if c.gw6 == nil {
+		return nil
+	}
+	return append(net.IP(nil), c.gw6...)
+}
+
+// Prefix6 returns the assigned IPv6 prefix length (0 when disabled).
+func (c *Client) Prefix6() int { return c.pfx6 }
+
+// Assignment returns the full current address assignment.
+func (c *Client) Assignment() Assignment {
+	return Assignment{IP: c.IP(), Gateway: c.Gateway(), Prefix: c.prefix, IP6: c.IP6(), Gateway6: c.Gateway6(), Prefix6: c.pfx6}
+}
+
 // Stats returns the session statistics.
 func (c *Client) Stats() *Stats { return &c.stats }
 
 // Run drives the session until ctx is cancelled. onAssign is invoked (from the
 // run loop) after every successful handshake with the assigned addresses; the
 // caller should (re)configure the TUN address and routes accordingly.
-func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(ip, gw net.IP, prefix int)) error {
+func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) error {
 	defer close(c.done)
 
 	tunCh := make(chan []byte, 256)
@@ -142,7 +170,7 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(ip, gw net.IP, 
 	}
 	c.lastRecv = time.Now()
 	if onAssign != nil {
-		onAssign(c.ip, c.gw, c.prefix)
+		onAssign(c.Assignment())
 	}
 
 	keepalive := time.NewTicker(c.cfg.Keepalive)
@@ -222,7 +250,7 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(ip, gw net.IP, 
 
 // drainRecv handles one received frame and reports whether the run loop should
 // stop draining (a reconnect replaced the receive channel).
-func (c *Client) drainRecv(r recvResult, tun TUN, ctx context.Context, onAssign func(net.IP, net.IP, int)) bool {
+func (c *Client) drainRecv(r recvResult, tun TUN, ctx context.Context, onAssign func(Assignment)) bool {
 	if r.err != nil {
 		c.reconnect(ctx, tun, onAssign)
 		return true
@@ -319,19 +347,20 @@ func (c *Client) handshake(ctx context.Context) error {
 	c.tag = tag
 	c.keys = newKeys(true, c2s, s2c)
 
-	assign, err := c.waitAssign(ctx)
+	rawAssign, err := c.waitAssign(ctx)
 	if err != nil {
 		c.keys = nil
 		return err
 	}
-	prefix, ip, gw, err := parseAssign(assign)
+	assign, err := parseAssign(rawAssign)
 	if err != nil {
 		c.keys = nil
 		return err
 	}
 
-	c.ip, c.gw, c.prefix = ip, gw, prefix
-	c.requestedIP = ip
+	c.ip, c.gw, c.prefix = assign.IP, assign.Gateway, assign.Prefix
+	c.ip6, c.gw6, c.pfx6 = assign.IP6, assign.Gateway6, assign.Prefix6
+	c.requestedIP = assign.IP
 	c.connected = true
 	c.lastRekey = time.Now()
 	c.stats.Handshakes.Add(1)
@@ -360,6 +389,19 @@ func (c *Client) waitHandshakeReply(ctx context.Context, hs *crypto.Handshake, c
 				releaseBuf(c.t, r.data)
 				return nil
 			}
+			// A cookie challenge is padded to 48 bytes — the same length as a
+			// real message 2, which hs.Read above already failed to parse.
+			// The cookie is the first CookieLen bytes; the rest is filler.
+			if len(r.data) == protocol.CookieChallengeLen && *cookie == nil {
+				*cookie = append([]byte(nil), r.data[:protocol.CookieLen]...)
+				releaseBuf(c.t, r.data)
+				*m1 = append(*m1, *cookie...)
+				if err := c.sendRaw(*m1); err != nil {
+					return err
+				}
+				continue
+			}
+			// Legacy 32-byte challenge from older servers.
 			if len(r.data) == protocol.CookieLen && *cookie == nil {
 				*cookie = append([]byte(nil), r.data...)
 				releaseBuf(c.t, r.data)
@@ -448,7 +490,7 @@ func (c *Client) handleFrame(data []byte, tun TUN) error {
 }
 
 func (c *Client) handleData(pt []byte, tun TUN) error {
-	if len(pt) > c.cfg.MTU || !isIPv4(pt) {
+	if len(pt) > c.cfg.MTU || !c.allowsPacket(pt) {
 		c.stats.PacketsDropped.Add(1)
 		return nil
 	}
@@ -465,7 +507,7 @@ func (c *Client) handleData(pt []byte, tun TUN) error {
 }
 
 func (c *Client) sendPacket(pkt []byte) {
-	if len(pkt) > c.cfg.MTU || !isIPv4(pkt) {
+	if len(pkt) > c.cfg.MTU || !c.allowsPacket(pkt) {
 		c.stats.PacketsDropped.Add(1)
 		return
 	}
@@ -543,7 +585,7 @@ func (c *Client) continueRekey(noiseMsg []byte) error {
 	return nil
 }
 
-func (c *Client) reconnect(ctx context.Context, tun TUN, onAssign func(net.IP, net.IP, int)) {
+func (c *Client) reconnect(ctx context.Context, tun TUN, onAssign func(Assignment)) {
 	c.stats.Reconnects.Add(1)
 	c.teardownTransport()
 	backoff := time.NewTimer(reconnectBackoff)
@@ -560,7 +602,9 @@ func (c *Client) reconnect(ctx context.Context, tun TUN, onAssign func(net.IP, n
 			continue
 		}
 		c.lastRecv = time.Now()
-		onAssign(c.ip, c.gw, c.prefix)
+		if onAssign != nil {
+			onAssign(c.Assignment())
+		}
 		return
 	}
 }
@@ -628,6 +672,21 @@ func isIPv4(pkt []byte) bool {
 		return false
 	}
 	return pkt[0]>>4 == 4
+}
+
+// allowsPacket reports whether pkt may enter the tunnel: IPv4 always, IPv6
+// only when the server assigned an IPv6 address.
+func (c *Client) allowsPacket(pkt []byte) bool {
+	if len(pkt) < 1 {
+		return false
+	}
+	switch pkt[0] >> 4 {
+	case 4:
+		return len(pkt) >= 20
+	case 6:
+		return c.ip6 != nil && len(pkt) >= 40
+	}
+	return false
 }
 
 func cryptoRandInt(n int) int {

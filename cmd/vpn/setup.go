@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,7 +42,7 @@ func setupServerCmd(args []string) error {
 	tlsListen := fs.String("tls-listen", "0.0.0.0:443", "TLS listen address")
 	listen := fs.String("listen", "0.0.0.0:4433", "UDP listen (unused with TLS)")
 	rawListen := fs.String("raw-listen", "", "also listen on this obfs4-style raw TCP port (e.g. 0.0.0.0:4444)")
-	subnet := fs.String("subnet", "10.77.0.0/24", "tunnel subnet")
+	subnet := fs.String("subnet", config.DefaultSubnet, "tunnel subnet")
 	iface := fs.String("interface", "vpn0", "server tun interface")
 	_ = fs.Parse(args)
 
@@ -62,11 +63,12 @@ func setupClientCmd(args []string) error {
 	serverAddr := fs.String("server", "", "server host:port (TLS port)")
 	peer := fs.String("peer", "", "peer directory copied from server setup")
 	rawServer := fs.String("raw-server", "", "obfs4-style TCP fallback server host:port")
+	udpServer := fs.String("udp-server", "", "UDP fallback server host:port (default: port from the peer directory, else the -server port)")
 	desync := fs.Bool("desync", false, "enable nfqws desync")
 	desyncBin := fs.String("nfqws", "/usr/local/bin/nfqws", "path to the nfqws binary")
 	_ = fs.Parse(args)
 
-	path, err := setupClientDir(*out, *serverAddr, *peer, *rawServer, *desync, *desyncBin)
+	path, err := setupClientDir(*out, *serverAddr, *peer, *rawServer, *udpServer, *desync, *desyncBin, nil)
 	if err != nil {
 		return err
 	}
@@ -96,12 +98,19 @@ func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface str
 	if err != nil {
 		return "", err
 	}
+	// The UDP listener usually sits on a different port than TLS (4433 vs
+	// 443), so tell the client where it is; otherwise its UDP fallback would
+	// dial the TLS port over UDP and never connect.
+	peerTxt := "domain=" + domain + "\npublic_key=" + crypto.EncodeKey(kp.Public) + "\n"
+	if _, port, err := net.SplitHostPort(listen); err == nil && port != "" {
+		peerTxt += "udp_port=" + port + "\n"
+	}
 	files := map[string]string{
 		"server.key":     crypto.EncodeKey(kp.Private) + "\n",
 		"server.pub":     crypto.EncodeKey(kp.Public) + "\n",
 		"server.crt":     string(certPEM),
 		"server.key.pem": string(keyPEM),
-		"peer.txt":       "domain=" + domain + "\npublic_key=" + crypto.EncodeKey(kp.Public) + "\n",
+		"peer.txt":       peerTxt,
 	}
 	for name, data := range files {
 		if err := os.WriteFile(filepath.Join(abs, name), []byte(data), 0o600); err != nil {
@@ -113,6 +122,8 @@ func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface str
 		PrivateKey:        crypto.EncodeKey(kp.Private),
 		Interface:         iface,
 		Subnet:            subnet,
+		Subnet6:           config.DefaultSubnet6,
+		DNS:               "1.1.1.1:53",
 		OutboundInterface: "eth0",
 		NAT:               true,
 		MTU:               config.DefaultMTU,
@@ -141,23 +152,27 @@ func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface str
 
 // setupClientDir generates client keys and client.yaml in out from the peer
 // directory produced by the server setup, and returns the path to client.yaml.
-func setupClientDir(out, serverAddr, peer, rawServer string, desync bool, nfqws string) (string, error) {
+// A non-nil kp is used as-is (enroll generates the keypair first so it can
+// register the public key on the server); nil generates a fresh one.
+func setupClientDir(out, serverAddr, peer, rawServer, udpServer string, desync bool, nfqws string, kp *crypto.Keypair) (string, error) {
 	if serverAddr == "" {
 		return "", fmt.Errorf("-server is required (host:port)")
 	}
 	if peer == "" {
 		return "", fmt.Errorf("-peer is required (the server setup directory)")
 	}
-	domain, pubKey, err := readPeer(peer)
+	domain, pubKey, udpPort, err := readPeer(peer)
 	if err != nil {
 		return "", err
 	}
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return "", err
 	}
-	kp, err := crypto.GenerateKeypair()
-	if err != nil {
-		return "", err
+	if kp == nil {
+		kp, err = crypto.GenerateKeypair()
+		if err != nil {
+			return "", err
+		}
 	}
 	abs, err := filepath.Abs(out)
 	if err != nil {
@@ -174,6 +189,8 @@ func setupClientDir(out, serverAddr, peer, rawServer string, desync bool, nfqws 
 		Keepalive:         10, // fresh NAT state and fewer DPI idle-cuts than the 20s default
 		SessionTimeout:    config.DefaultSessionTimeout,
 		SetupRouting:      true,
+		SetupDNS:          true,
+		KillSwitch:        true,
 		RekeyAfterPackets: 1 << 28,
 		RekeyAfterSeconds: 180, // fresh keys for DPI, without rekeying every 2 minutes
 		// Quality default: HTTPS-shaped packet sizes, cover traffic while idle
@@ -188,6 +205,15 @@ func setupClientDir(out, serverAddr, peer, rawServer string, desync bool, nfqws 
 	if rawServer != "" {
 		cli.RawServer = rawServer
 	}
+	// UDP fallback endpoint: explicit flag wins, otherwise reuse the server
+	// host with the UDP port advertised in the peer directory.
+	if udpServer != "" {
+		cli.UDPServer = udpServer
+	} else if udpPort != "" {
+		if host, _, err := net.SplitHostPort(serverAddr); err == nil && host != "" {
+			cli.UDPServer = net.JoinHostPort(host, udpPort)
+		}
+	}
 	if desync {
 		cli.Desync = &config.Desync{Enabled: true, NFQWS: nfqws, DPIDesync: "split2", SplitPos: "2"}
 	}
@@ -198,10 +224,10 @@ func setupClientDir(out, serverAddr, peer, rawServer string, desync bool, nfqws 
 	return path, nil
 }
 
-func readPeer(dir string) (domain, pubKey string, err error) {
+func readPeer(dir string) (domain, pubKey, udpPort string, err error) {
 	raw, err := os.ReadFile(filepath.Join(dir, "peer.txt")) // #nosec G304 -- operator-supplied peer directory
 	if err != nil {
-		return "", "", fmt.Errorf("peer: %w", err)
+		return "", "", "", fmt.Errorf("peer: %w", err)
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
 		line = strings.TrimSpace(line)
@@ -210,12 +236,14 @@ func readPeer(dir string) (domain, pubKey string, err error) {
 			domain = strings.TrimPrefix(line, "domain=")
 		case strings.HasPrefix(line, "public_key="):
 			pubKey = strings.TrimPrefix(line, "public_key=")
+		case strings.HasPrefix(line, "udp_port="):
+			udpPort = strings.TrimPrefix(line, "udp_port=")
 		}
 	}
 	if domain == "" || pubKey == "" {
-		return "", "", fmt.Errorf("peer: peer.txt is incomplete")
+		return "", "", "", fmt.Errorf("peer: peer.txt is incomplete")
 	}
-	return domain, pubKey, nil
+	return domain, pubKey, udpPort, nil
 }
 
 func writeYAML(path string, v interface{}) error {

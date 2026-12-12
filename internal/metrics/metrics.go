@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -36,6 +37,10 @@ func Serve(addr string, snap Snapshot) (*Server, error) {
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		write(w, snap)
+	})
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		writeDashboard(w, snap)
 	})
 	s := &Server{ln: ln, s: &http.Server{
 		Handler:           mux,
@@ -81,6 +86,28 @@ func write(w http.ResponseWriter, snap Snapshot) {
 	fmt.Fprintf(w, "go_memstats_alloc_bytes %d\n", m.Alloc)
 	fmt.Fprintf(w, "go_memstats_heap_objects %d\n", m.HeapObjects)
 	fmt.Fprintf(w, "vibe_uptime_seconds %g\n", time.Since(start).Seconds())
+}
+
+// writeDashboard renders a minimal read-only status page (same snapshot as
+// /metrics). The endpoint is loopback-only by config validation, so this is
+// a local operator convenience, not a public panel.
+func writeDashboard(w http.ResponseWriter, snap Snapshot) {
+	metrics := snap()
+	keys := make([]string, 0, len(metrics))
+	for k := range metrics {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	fmt.Fprintf(w, "<!doctype html><title>vibe-vpn status</title><h1>vibe-vpn</h1><p>uptime %.0fs</p><table>", time.Since(start).Seconds())
+	for _, k := range keys {
+		fmt.Fprintf(w, "<tr><td>%s</td><td>%g</td></tr>", htmlEscape(k), metrics[k])
+	}
+	fmt.Fprint(w, "</table>")
+}
+
+func htmlEscape(s string) string {
+	r := strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;")
+	return r.Replace(s)
 }
 
 var start = time.Now()

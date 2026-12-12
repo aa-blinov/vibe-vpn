@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 )
@@ -85,6 +86,131 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 	}
 	// Point default traffic into the tunnel.
 	return run("ip", "route", "replace", "default", "via", gw.String(), "dev", name)
+}
+
+// EnableIPForward6 turns on IPv6 forwarding (best effort).
+func EnableIPForward6() error {
+	return run("sysctl", "-w", "net.ipv6.conf.all.forwarding=1")
+}
+
+// SetupServerTUN6 assigns the IPv6 gateway address to the server's TUN.
+func SetupServerTUN6(name string, addr net.IP, prefix int) error {
+	if addr == nil {
+		return nil
+	}
+	ipnet := fmt.Sprintf("%s/%d", addr.String(), prefix)
+	if err := run("ip", "-6", "addr", "replace", ipnet, "dev", name); err != nil {
+		return err
+	}
+	return run("ip", "link", "set", "dev", name, "up")
+}
+
+// SetupClientTUN6 assigns the client's IPv6 address and points the IPv6
+// default route into the tunnel. A no-op when IPv6 is not assigned.
+func SetupClientTUN6(name string, ip6, gw6 net.IP, prefix int) error {
+	if ip6 == nil || gw6 == nil {
+		return nil
+	}
+	if err := run("ip", "-6", "addr", "replace", fmt.Sprintf("%s/%d", ip6.String(), prefix), "dev", name); err != nil {
+		return err
+	}
+	if err := run("ip", "link", "set", "dev", name, "up"); err != nil {
+		return err
+	}
+	return run("ip", "-6", "route", "replace", "default", "via", gw6.String(), "dev", name)
+}
+
+// SetupClientDNS points the system resolver at the tunnel gateway, which the
+// server answers DNS on (see internal/dnsproxy). On Linux this prepends a
+// nameserver line to /etc/resolv.conf idempotently; the iface argument is
+// unused and exists for symmetry with Windows.
+func SetupClientDNS(_ string, dnsIP net.IP) error {
+	if dnsIP == nil {
+		return nil
+	}
+	const path = "/etc/resolv.conf"
+	raw, err := os.ReadFile(path) // #nosec G304 -- fixed system path
+	if err != nil {
+		return err
+	}
+	out := withNameserver(string(raw), dnsIP.String())
+	if out == string(raw) {
+		return nil
+	}
+	return os.WriteFile(path, []byte(out), 0o644) // #nosec G306 -- resolv.conf is world-readable by convention
+}
+
+// withNameserver returns resolv.conf content with "nameserver <ip>" as the
+// first nameserver line, unless it is already present.
+func withNameserver(content, ip string) string {
+	line := "nameserver " + ip
+	for _, l := range strings.Split(content, "\n") {
+		if strings.TrimSpace(l) == line {
+			return content
+		}
+	}
+	return line + "\n" + content
+}
+
+// ErrKillSwitchUnsupported is returned on platforms without a kill-switch
+// implementation (see routing_windows.go).
+var ErrKillSwitchUnsupported = fmt.Errorf("routing: kill-switch not supported on this platform")
+
+// SetupKillSwitch installs a fail-closed nftables output policy: only
+// loopback, the tunnel interface, and the VPN server's own addresses may be
+// used for egress. Everything else is dropped, so traffic cannot leak via
+// the physical interface while the tunnel is down or not yet established.
+// Server IPs are destination IPs (v4 and/or v6) of the configured endpoints.
+func SetupKillSwitch(tunName string, serverIPs []string) error {
+	if tunName == "" {
+		return fmt.Errorf("routing: kill-switch requires a tunnel interface name")
+	}
+	_ = exec.Command("nft", "delete", "table", "inet", "vibe_ks").Run()
+	// #nosec G204 -- fixed nft binary; the ruleset is built from the operator's own config (interface name, resolved server IPs).
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(killSwitchRuleset(tunName, serverIPs))
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("nft: %w", err)
+	}
+	return nil
+}
+
+// RemoveKillSwitch deletes the kill-switch table.
+func RemoveKillSwitch() error {
+	return run("nft", "delete", "table", "inet", "vibe_ks")
+}
+
+// killSwitchRuleset renders the nft program for the kill-switch. Pure, for
+// testing. Server IPs are split into v4/v6 sets; an empty set omits its rule.
+func killSwitchRuleset(tunName string, serverIPs []string) string {
+	var v4, v6 []string
+	for _, s := range serverIPs {
+		ip := net.ParseIP(s)
+		if ip == nil {
+			continue
+		}
+		if ip4 := ip.To4(); ip4 != nil {
+			v4 = append(v4, ip4.String())
+		} else {
+			v6 = append(v6, ip.String())
+		}
+	}
+	var b strings.Builder
+	b.WriteString("table inet vibe_ks {\n")
+	b.WriteString("\tchain output {\n")
+	b.WriteString("\t\ttype filter hook output priority 0; policy drop;\n")
+	b.WriteString("\t\toifname \"lo\" accept\n")
+	fmt.Fprintf(&b, "\t\toifname %q accept\n", tunName)
+	if len(v4) > 0 {
+		fmt.Fprintf(&b, "\t\tip daddr { %s } accept\n", strings.Join(v4, ", "))
+	}
+	if len(v6) > 0 {
+		fmt.Fprintf(&b, "\t\tip6 daddr { %s } accept\n", strings.Join(v6, ", "))
+	}
+	b.WriteString("\t}\n}\n")
+	return b.String()
 }
 
 // routeTo resolves the next hop for a destination using "ip route get".

@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vibe-vpn — A Transport-Agnostic VPN Protocol with a Structureless Wire Format</title>
+<meta name="description" content="vibe-vpn is a research VPN prototype: a Noise XK session layer carried over replaceable UDP, TLS and raw-TCP transports, with dual-stack tunnels, DNS through the tunnel, a fail-closed kill-switch and measured performance. Protocol specification, threat model and evaluation.">
+<style>
+  :root{
+    --ink:#1a1a18; --muted:#5c5c55; --accent:#7a2e1f; --accent2:#1f4d3a;
+    --paper:#fdfcf8; --bg:#e8e6de; --line:#d8d4c7; --code:#f2efe4;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:1.65}
+  .page{max-width:920px;margin:28px auto;background:var(--paper);
+    padding:64px 72px 56px;box-shadow:0 2px 24px rgba(0,0,0,.18);border:1px solid var(--line)}
+  @media(max-width:760px){.page{padding:32px 22px;margin:0;border:none}}
+  .masthead{text-align:center;border-bottom:3px double var(--ink);padding-bottom:26px;margin-bottom:30px}
+  .journal{font-size:13px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted)}
+  h1{font-size:34px;line-height:1.2;margin:16px 0 10px;font-weight:700}
+  .subtitle{font-style:italic;color:var(--muted);font-size:19px;margin:0 0 18px}
+  .author{font-size:18px;margin:4px 0}
+  .affil{font-size:14px;color:var(--muted);font-style:italic}
+  .meta{font-size:13.5px;color:var(--muted);margin-top:14px}
+  .meta a{color:var(--accent)}
+  nav.toc{border:1px solid var(--line);background:var(--code);padding:18px 26px;margin:26px 0 34px;font-size:15.5px}
+  nav.toc ol{margin:6px 0 0 18px;padding:0}
+  nav.toc li{margin:2px 0}
+  nav.toc a{color:var(--ink);text-decoration:none}
+  nav.toc a:hover{color:var(--accent);text-decoration:underline}
+  h2{font-size:23px;margin:42px 0 12px;border-bottom:1px solid var(--line);padding-bottom:6px}
+  h2 .no{color:var(--accent)}
+  h3{font-size:19px;margin:28px 0 8px}
+  p{margin:0 0 14px;text-align:justify}
+  .abstract{border:1px solid var(--line);border-left:4px solid var(--accent);
+    background:#fff;padding:20px 26px 8px;margin:26px 0}
+  .abstract h2{border:none;margin:0 0 10px;font-size:16px;letter-spacing:.18em;text-transform:uppercase}
+  .keywords{font-size:15px;color:var(--muted)}
+  .keywords b{color:var(--ink)}
+  table{border-collapse:collapse;width:100%;margin:16px 0 22px;font-size:15.5px}
+  th,td{border:1px solid var(--line);padding:8px 12px;vertical-align:top;text-align:left}
+  th{background:var(--code);font-variant:small-caps;letter-spacing:.04em}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+  code,.mono{font-family:ui-monospace,'Cascadia Code',Consolas,monospace;font-size:.86em;background:var(--code);padding:1px 5px;border-radius:3px}
+  pre{background:var(--code);border:1px solid var(--line);padding:16px 20px;overflow-x:auto;font-size:14.5px;line-height:1.55}
+  pre code{background:none;padding:0}
+  blockquote{margin:16px 0;padding:10px 22px;border-left:4px solid var(--accent2);font-style:italic;background:#fff}
+  ul,ol{margin:6px 0 16px}
+  li{margin:4px 0}
+  a{color:var(--accent)}
+  .figcap{font-size:14px;color:var(--muted);text-align:center;margin:-8px 0 22px}
+  .refs{font-size:15.5px}
+  .refs li{margin:8px 0}
+  .bibtex{background:var(--code);border:1px solid var(--line);padding:14px 18px;font-size:13.5px;overflow-x:auto;white-space:pre}
+  footer{margin-top:48px;border-top:3px double var(--ink);padding-top:16px;font-size:13.5px;color:var(--muted);text-align:center}
+  .badge{display:inline-block;border:1px solid var(--accent2);color:var(--accent2);padding:1px 10px;border-radius:20px;font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;margin:0 3px}
+  @media print{body{background:#fff}.page{box-shadow:none;border:none;margin:0;max-width:none}nav.toc{display:none}}
+</style>
+</head>
+<body>
+<main class="page">
+
+<header class="masthead">
+  <div class="journal">Research Preprint · Network Protocols &amp; Traffic Analysis Resistance</div>
+  <h1>vibe-vpn: A Transport-Agnostic VPN Protocol with a Structureless Wire Format</h1>
+  <p class="subtitle">Separating the session layer from the carrier so that the transport under a tunnel can be measured, replaced and re-measured without touching the handshake</p>
+  <p class="author">Alexander Blinov</p>
+  <p class="affil">Independent research prototype · source and specification openly available</p>
+  <p class="meta">
+    Protocol version 0.2 · 2026 ·
+    <a href="https://github.com/aa-blinov/vibe-vpn">github.com/aa-blinov/vibe-vpn</a> ·
+    <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/protocol.md">protocol specification</a> ·
+    <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/THREAT_MODEL.md">threat model</a>
+  </p>
+  <p><span class="badge">Noise XK</span><span class="badge">ChaCha20-Poly1305</span><span class="badge">Dual-stack</span><span class="badge">MIT</span></p>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <b>Contents</b>
+  <ol>
+    <li><a href="#abstract">Abstract</a></li>
+    <li><a href="#introduction">Introduction and contributions</a></li>
+    <li><a href="#requirements">Design requirements and their justification</a></li>
+    <li><a href="#protocol">Protocol design</a></li>
+    <li><a href="#transports">Transports and traffic shaping</a></li>
+    <li><a href="#security">Security analysis</a></li>
+    <li><a href="#implementation">Implementation</a></li>
+    <li><a href="#evaluation">Evaluation</a></li>
+    <li><a href="#limitations">Limitations and future work</a></li>
+    <li><a href="#conclusion">Conclusion</a></li>
+    <li><a href="#references">References</a></li>
+    <li><a href="#citation">Citation</a></li>
+  </ol>
+</nav>
+
+<section class="abstract" id="abstract">
+  <h2>Abstract</h2>
+  <p>Commercial and mainstream open-source VPNs optimise for interoperability and ease of deployment; the carrier under the tunnel is usually fixed, and the question <em>what a passive observer learns from the wire format</em> is left implicit. This paper describes <span class="mono">vibe-vpn</span>, a research prototype built around the opposite priority: the session layer (handshake, keys, replay protection, rekeying) is strictly separated from three replaceable carriers — UDP datagrams, TLS with a browser-shaped ClientHello, and bare TCP — behind a three-method interface, so that carriers and shaping policies can be benchmarked and swapped on real networks without protocol changes.</p>
+  <p>The wire format is deliberately structureless: a session frame is a 12-byte random nonce followed by a ChaCha20-Poly1305 ciphertext, with the message type, sequence number and payload length <em>inside</em> the ciphertext. The initial handshake is Noise XK [1] with a pinned server key; an anti-DoS handshake cookie, padded to the length of a normal handshake reply, bounds spoofed-source flooding. We state the protocol invariants (no nonce reuse below the rekey guard, no replay-window advance before AEAD authentication, session-tag binding, authenticated rekey), the confidentiality/integrity/authentication claims they support, and — equally explicitly — the claims the protocol refuses to make, notably undetectability against a determined active prober.</p>
+  <p>Since the 0.1 specification the prototype has gained dual-stack (IPv4+IPv6) tunnelling with source-address verification in both families, DNS forwarding through the tunnel gateway, a fail-closed Linux kill-switch, client enrollment tooling, and anti-probing refinements (padded cookie challenges, silent black-hole handling of malformed first frames, an operator-served decoy site on the TLS port). Measurements on commodity hardware (AMD Ryzen 7 7800X3D) put the AEAD ceiling at ≈7.7&nbsp;µs per 1200-byte frame (≈130k frames/s), the full loopback stack at ≈16&nbsp;µs per pipelined packet with zero allocations, and a real TUN-to-TUN tunnel in containers at sub-millisecond RTT once shaping jitter is disabled — while also quantifying how the default anti-fingerprinting shaping caps throughput at ≈100 packets/s, a deliberate and measurable trade-off. The protocol has had no external security review; this document, the specification and the threat model are written to invite one.</p>
+  <p class="keywords"><b>Keywords:</b> VPN protocol design; Noise Protocol Framework; traffic analysis; Deep Packet Inspection; AEAD; replay protection; transport layering; reproducible evaluation.</p>
+</section>
+
+<h2 id="introduction"><span class="no">1</span> Introduction and contributions</h2>
+<p>A VPN tunnel has two separable problems. The first is cryptographic: two parties who have never met must agree on keys, authenticate each other, and then protect confidentiality, integrity and replay-resistance for every packet. The second is observational: whatever the cryptography achieves, a network adversary still sees packet sizes, timings, endpoints and carrier fingerprints, and modern DPI systems classify precisely those features. Mature protocols such as WireGuard [2] solve the first problem definitively and treat the second as out of scope — there is one carrier (UDP), one packet shape, and the handshake is identifiable.</p>
+<p>vibe-vpn treats the second problem as a first-class, <em>measurable</em> variable. Its central architectural claim is that the carrier must be replaceable without touching the cryptography:</p>
+<ul>
+  <li><b>Contributions.</b> (i) A session layer that depends on the network only through a three-method <code>Transport</code> interface (<code>Send</code>/<code>Receive</code>/<code>Close</code>), enforced by the import graph rather than by convention. (ii) A structureless wire format in which every protocol field lives inside AEAD ciphertext under a fresh random nonce, so there is no version byte, type byte or magic to classify. (iii) Three carriers — UDP, browser-imitating TLS (uTLS), bare TCP — plus a client fallback chain, so one deployment can answer three different network conditions. (iv) Trained shaping as a <em>policy object</em> (padding profiles, jitter, encrypted cover frames) applied by a decorator, independently replaceable and independently measurable. (v) An honest evaluation: every performance and resistance number in §7 was measured on the hardware stated, with the shaping trade-offs quantified rather than asserted.</li>
+  <li><b>Scope.</b> Point-to-point tunnels between one Linux server and its clients (Linux and Windows clients), IPv4+IPv6, inside one administrative domain. Multi-server roaming, clustering and a management UI are explicitly future work (§8), not hidden gaps.</li>
+</ul>
+
+<h2 id="requirements"><span class="no">2</span> Design requirements and their justification</h2>
+<p>Each requirement below is stated with the failure it prevents; the protocol in §3 is the minimal mechanism satisfying the table.</p>
+<table>
+  <tr><th style="width:26%">Requirement</th><th style="width:34%">Design decision</th><th>Justification</th></tr>
+  <tr><td>No plaintext structure on the wire</td><td>Frame = random nonce ‖ AEAD ciphertext; type, sequence and length inside</td><td>Any fixed header byte is a classifier feature handed to the observer for free. Withholding field placement costs nothing cryptographically — the AEAD authenticates the whole inner plaintext, associated data empty.</td></tr>
+  <tr><td>Mutual authentication without a PKI</td><td>Noise XK with server key pinned by the client; optional client allowlist</td><td>XK authenticates the server first (pinned static key) and only then reveals the client identity to a server that already proved itself. Deployments are small enough that key pinning beats certificate infrastructure.</td></tr>
+  <tr><td>No nonce-reuse risk under loss/reordering</td><td>Fresh random 12-byte nonce per frame; monotonic counter only as a <em>replay token</em></td><td>Random nonces make out-of-order delivery safe and remove any loss-coupled state. The 32-bit wire sequence needs only anti-replay semantics, and a hard rekey guard (<code>maxWireSeq</code>) fires before it can wrap regardless of configuration.</td></tr>
+  <tr><td>Forged frames must not advance state</td><td>Decrypt first, then check+advance the replay window (IV2)</td><td>The sequence number lives inside the ciphertext, so checking before decryption is impossible; the chosen order is also the safe one — an unauthenticated frame can neither advance the window nor desynchronise a legitimate peer.</td></tr>
+  <tr><td>Handshake must not be a free DH oracle</td><td>Per-address rate limit (20/10 s) → 48-byte-padded cookie challenge, verified before key agreement</td><td>Noise DH is the expensive step; a cookie bound to address+hour-window proves reachability first. Padding the challenge to message-2 length (48 B) removes the length fingerprint an active prober would otherwise use.</td></tr>
+  <tr><td>Forward secrecy across the session lifetime</td><td>Full Noise re-handshakes inside the live session (packet/time thresholds + hard guard)</td><td>Long-lived tunnels otherwise accumulate risk under one key pair. In-session rekey restricts itself to authenticated messages (IV4) and, on failure, both sides stay on the old keys — abort is safe by construction.</td></tr>
+  <tr><td>Carrier must not leak into the session</td><td><code>internal/session</code> imports <code>internal/transport</code> and nothing else network-side</td><td>Separation enforced by imports is auditable in minutes. The padding/jitter policy likewise lives outside the session as a decorator.</td></tr>
+  <tr><td>Addressing must not be spoofable inside the tunnel</td><td>Server verifies every packet's source against the session's assigned address (both families)</td><td>Without this, one compromised client could spoof another's address through the server. The check is one header parse per packet.</td></tr>
+  <tr><td>Fail closed, not fail open</td><td>Optional Linux kill-switch: nftables output policy installed <em>before</em> first dial</td><td>A VPN that leaks the default route during reconnect is worse than one that goes silent. Installation failure aborts startup when explicitly requested; Windows reports unsupported rather than pretending (needs WFP).</td></tr>
+  <tr><td>Usable addressing at the default scale</td><td>Generated subnet /16 (≈65k addresses) with <code>max_sessions</code> clamped to subnet capacity</td><td>The previous /24 default (253 addresses) contradicted the 1024-session default; the clamp turns a silent impossibility into an explicit, logged correction.</td></tr>
+</table>
+
+<h2 id="protocol"><span class="no">3</span> Protocol design</h2>
+<h3>3.1 Handshake</h3>
+<p>Noise XK (<code>Noise_XK_25519_ChaChaPoly_SHA256</code>, prologue <code>NotVPN_1</code>) [1][5]: X25519 key agreement, ChaCha20-Poly1305 [3] for every encrypted payload, SHA-256 transcript. Messages are raw Noise messages with no added framing:</p>
+<pre><code>C → S: e, es    payload = 4-byte random session tag      (52 bytes on the wire)
+S → C: e, ee    payload = empty                          (48 bytes)
+C → S: s, se    payload = empty                          (48 bytes)  → Split()</code></pre>
+<p>The first message's <em>length is the cookie discriminator</em>: the server accepts 52 bytes, or 84 with a 32-byte cookie appended, and silently drops anything else. Under flood, the server replies with a 48-byte challenge — cookie ‖ random filler, indistinguishable in length from message 2 — and the client resends message 1 with the cookie appended. The cost, one extra round trip for clients behind busy NATs, is the price of not offering a free Diffie–Hellman oracle.</p>
+
+<h3>3.2 Session frames</h3>
+<pre><code>wire:      [ nonce : 12 random bytes ][ ChaCha20-Poly1305 ciphertext ]
+plaintext: [ tag:4 ][ type:1 ][ seq:4 ][ payload-len:2 ][ payload ][ padding… ]</code></pre>
+<p class="figcap">Figure 1 — Session frame. Everything an observer might classify is inside the ciphertext.</p>
+<p>Message types: <code>data</code> (0x04, an IPv4 or IPv6 packet), <code>keepalive</code>, <code>close</code>, <code>rekey1..3</code>, <code>assign</code> (0x0A), <code>decoy</code>. The v2 <code>assign</code> payload carries both families — <code>[prefix4][IP4][GW4][prefix6][IP6][GW6]</code> — with zeroed IPv6 fields when disabled; clients still parse the v1 9-byte IPv4-only form. Padding is authenticated and discarded; the length field inside the ciphertext tells the receiver where the payload ends.</p>
+
+<h3>3.3 Invariants</h3>
+<table>
+  <tr><th style="width:12%">ID</th><th>Invariant</th><th style="width:34%">Enforced where</th></tr>
+  <tr><td>IV1</td><td>No nonce reuse / no sequence wrap: monotonic send counter, rekey forced before 2<sup>32</sup>−1024</td><td><code>maxWireSeq</code> guard in the client rekey check</td></tr>
+  <tr><td>IV2</td><td>Replay window advances only after AEAD authentication</td><td><code>Keys.open</code>: decrypt → parse → <code>Check</code> → <code>Add</code></td></tr>
+  <tr><td>IV3</td><td>Tag binding: only frames carrying the handshake's session tag are accepted</td><td>post-decryption tag comparison, both sides</td></tr>
+  <tr><td>IV4</td><td>Rekey is authenticated by current keys and the peer's static key must match the original session</td><td>rekey state machines, both sides</td></tr>
+</table>
+<p>The replay window is an RFC 4303-style sliding window [7] of 2048 sequence numbers: out-of-order delivery within the window is accepted, replays and forgeries are dropped without side effects.</p>
+
+<h2 id="transports"><span class="no">4</span> Transports and traffic shaping</h2>
+<p>Three carriers implement the same interface, so one session can be measured over each. <b>UDP</b> preserves datagram boundaries natively. <b>TLS</b> speaks real TLS: browser-mode clients imitate a Chrome/Firefox ClientHello via uTLS [6] and select the tunnel with a 4-byte magic <em>inside</em> the encrypted stream; legacy clients negotiate ALPN <code>vibe/1</code>. Non-tunnel connections to the TLS port receive a real HTTP response — the built-in stub page, or an operator-provided static site (<code>tls.fake_root</code>) so the port presents a plausible web presence to browsers and probes alike. <b>Raw TCP</b> is a black hole: no banner, no ALPN; a connection that never completes the Noise handshake is held silently until timeout and then closed. An explicit <code>transport:</code> selector picks exactly one carrier on both sides (validated, unit-tested); an empty selector enables the generated multi-transport chain — TLS, then raw, then UDP — with the UDP leg dialled at its own endpoint (<code>udp_server</code>, since the generated server listens for UDP on :4433 and TLS on :443).</p>
+<p>Shaping is a sender-side policy: five padding profiles (<code>none/pad/bucket/random/web</code>, the last sampling TLS-record-like sizes), a bounded random send delay, and encrypted cover (“decoy”) frames emitted only while the sender is idle. Two consequences are measured, not hidden: padding trades bandwidth for size regularity, and jitter trades throughput for timing regularity — the generated default of 20 ms jitter caps a tunnel at roughly 100 packets/s (§7). Each side shapes only its own sends; the receiver's behaviour is policy-independent.</p>
+
+<h2 id="security"><span class="no">5</span> Security analysis</h2>
+<p><b>Claims.</b> Against a network adversary (passive eavesdropper; active injection and replay; spoofed endpoints): <b>C1</b> confidentiality of payloads <em>and frame metadata</em> (type, sequence, length are ciphertext); <b>C2</b> integrity of all session traffic; <b>C3</b> mutual authentication — client pins the server's static key, server may allowlist client keys (<code>enroll</code> manages the list, SIGHUP reloads it); <b>C4</b> replay protection with reorder tolerance (IV2); <b>C5</b> forward secrecy across sessions and rekeys (fresh ephemerals, IV4); <b>C6</b> unlinkability of traffic <em>content</em> — handshake messages and frames are random-looking, with no plaintext version or type. Dual-stack source verification (§2) additionally prevents one client from impersonating another's assigned address through the server.</p>
+<p><b>Non-claims (explicit).</b> Undetectability against an <em>active</em> analyser is not claimed: padding, cover traffic and browser fingerprints raise the cost of passive classification, but a determined prober can still fingerprint any fixed protocol — the padded cookie challenge, black-hole first-frame handling and the decoy site narrow, but do not close, that gap. Availability is bounded-effort only: beyond the cookie and handshake timeouts there is no DDoS defence, and spoofed-source floods still consume session slots until timeout. The kill-switch is fail-closed on Linux and explicitly unsupported on Windows (it needs a WFP filter; pretending otherwise would be worse than warning). Keys at rest are plaintext files unless encrypted at generation (scrypt + ChaCha20-Poly1305 [4]). Finally: <b>the protocol has had no external security review.</b> <code>docs/protocol.md</code> lists the exact points a reviewer should attack — empty AEAD associated data, the 32-bit sequence/rekey guard, address <code>adopt</code> on reconnect, aborted-rekey key agreement, and shaping side-channels.</p>
+
+<h2 id="implementation"><span class="no">6</span> Implementation</h2>
+<p>One Go binary carries both roles plus tooling (<code>server</code>, <code>client</code>, <code>setup</code>, <code>keygen</code>, <code>certgen</code>, <code>enroll</code>, <code>status</code>, <code>quick</code>). The dependency list is short on purpose — <code>flynn/noise</code>, <code>uTLS</code>, <code>x/crypto</code>, <code>x/sys</code>, <code>x/term</code>, <code>yaml.v3</code>, <code>wintun</code> on Windows — and no cryptographic primitive is implemented in the repository. The data plane is optimised where it matters: single-allocation in-place AEAD seal, a reused decryption buffer (callers are contractually bound to consume payloads synchronously), GC-stable freelists for seal output and datagram buffers, and batched receive draining in the session loops — the pipeline measurements in §7 show the result (0 allocs/op sustained).</p>
+<p>Operational surface: TUN devices on Linux (<code>/dev/net/tun</code>) and Windows (Wintun), routing via <code>ip</code>/<code>netsh</code> rather than netlink, nftables NAT on the server, a DNS forwarder on the tunnel gateway, a loopback-only Prometheus endpoint (with a read-only status page), a control socket, statistics lines, and SIGHUP peer-list reload. Integration tests exercise real TUN devices in a network namespace; fuzz targets cover framing, the replay window and IP parsing.</p>
+
+<h2 id="evaluation"><span class="no">7</span> Evaluation</h2>
+<p>All numbers below were measured during development on the stated environments; none is extrapolated.</p>
+<h3>7.1 Cryptographic and stack ceilings (host: AMD Ryzen 7 7800X3D)</h3>
+<table>
+  <tr><th>Benchmark</th><th class="num">Result</th><th class="num">Allocs</th><th>Conditions</th></tr>
+  <tr><td>AEAD seal+open, 1200 B frame</td><td class="num">7.67 µs/op</td><td class="num">2</td><td>Windows host, Go 1.26 (≈130k frames/s)</td></tr>
+  <tr><td>Full stack, one packet in flight</td><td class="num">45.9 µs/pkt</td><td class="num">0</td><td>Loopback UDP, fake TUNs, 120 B packets</td></tr>
+  <tr><td>Full stack, pipelined</td><td class="num">16.0 µs/pkt</td><td class="num">0</td><td>Same; 7.48 MB/s at 120 B (≈62k pkt/s)</td></tr>
+  <tr><td>Same, previously recorded (Linux, <code>docs/audit.md</code>)</td><td class="num">8–9 µs/pkt</td><td class="num">0</td><td>110–125k pkt/s; 13–15 MB/s at 100 B</td></tr>
+</table>
+<h3>7.2 Real tunnel in containers (Docker Desktop/WSL2, TLS carrier, real TUNs)</h3>
+<p>Server, client and a target behind the server's NAT ran as containers with <code>NET_ADMIN</code> + <code>/dev/net/tun</code>; no ports were published to the host. Results:</p>
+<table>
+  <tr><th>Experiment</th><th class="num">Outcome</th><th>Reading</th></tr>
+  <tr><td>ICMP flood through tunnel, default generated shaping (jitter ≤20 ms)</td><td class="num">200/200, ≈102 pkt/s, RTT→1 s</td><td>Shaping is the bottleneck (by design): the queue drains at the jitter rate</td></tr>
+  <tr><td>Same, shaping disabled</td><td class="num">3000/3000 in 1.37 s (≈2190 pkt/s), RTT avg 0.41 ms</td><td>Zero loss; WSL2 veth/bridge path dominates, not the protocol</td></tr>
+  <tr><td>1000 × 1200 B flood, shaping disabled</td><td class="num">1000/1000 in 0.46 s, RTT avg 0.41 ms</td><td>≈2.7 MB/s payload per direction through a real encrypted TUN pair</td></tr>
+  <tr><td>IPv6: ping6 gateway and ping6 via server to target</td><td class="num">3/3, ttl 63 on forwarded path</td><td>Dual-stack forwarding verified end-to-end</td></tr>
+  <tr><td>Kill-switch: direct-egress ping (bridge gateway)</td><td class="num">100% loss</td><td>Fail-closed confirmed live; tunnel path unaffected</td></tr>
+  <tr><td>DNS: <code>getent hosts example.com</code> via gateway resolver</td><td class="num">resolved</td><td>Gateway DNS proxy → upstream, through the tunnel</td></tr>
+</table>
+<p>The honest summary is twofold: the protocol machinery (crypto + stack) sustains tens of thousands of packets per second on bare metal, while a containerised WSL2 path and deliberate shaping each take an order of magnitude — in that order. Any deployment should measure its own carrier on its own network; §4's shaping knobs exist precisely to make that trade-off explicit and tunable.</p>
+
+<h2 id="limitations"><span class="no">8</span> Limitations and future work</h2>
+<ul>
+  <li><b>No external security review.</b> Automated checks (vet, staticcheck, gosec, govulncheck, race-enabled tests, three fuzz targets, netns integration) pass in CI; a human cryptographic review remains the open item the specification is written for.</li>
+  <li><b>Active probing.</b> §5 narrows the known fingerprints (cookie length, instant-close behaviour, stub HTTP page) but cannot eliminate them; a decoy-service design in the spirit of obfs4's Elligator encoding is the principled next step.</li>
+  <li><b>Windows client.</b> The Wintun data plane and netsh routing (including IPv6 and DNS) are implemented and the full test suite passes on Windows, but a live end-to-end run against a real adapter has not yet been performed in a disposable Windows environment; the Windows kill-switch awaits a WFP filter.</li>
+  <li><b>Scale-out.</b> One server per client config; transport fallback exists <em>within</em> a server. Multi-endpoint roaming, key-management automation beyond <code>enroll</code>, and clustered servers are future work.</li>
+  <li><b>On-network verification.</b> The mechanics are proven in labs and containers; whether a given carrier survives a specific censor on a specific network must be measured there — the tooling to do so (carrier swap + shaping policies) is the point of the prototype.</li>
+</ul>
+
+<h2 id="conclusion"><span class="no">9</span> Conclusion</h2>
+<p>vibe-vpn demonstrates that a VPN protocol can be built as a bench: a reviewed-specification session layer that does not know what carries its bytes, a wire format with nothing to fingerprint in plaintext, and carriers and shaping policies that can be replaced and measured independently. The cryptographic core is standard and conservative (Noise XK, ChaCha20-Poly1305, scrypt); the novelty is organisational — enforce the layering in the import graph, state the invariants and the non-claims in the specification, and publish the measurements including the unflattering ones. Whether the result also survives a motivated active adversary on a real filtered network is, by design, the next experiment.</p>
+
+<h2 id="references"><span class="no">10</span> References</h2>
+<ol class="refs">
+  <li>T. Perrin, “The Noise Protocol Framework,” revision 34, 2018.</li>
+  <li>J. A. Donenfeld, “WireGuard: Fast, Modern, Secure VPN Tunnel,” 2017.</li>
+  <li>Y. Nir and A. Langley, “ChaCha20 and Poly1305 for IETF Protocols,” RFC 8439, 2018.</li>
+  <li>C. Percival and S. Josefsson, “The scrypt Password-Based Key Derivation Function,” RFC 7914, 2014.</li>
+  <li><span class="mono">github.com/flynn/noise</span> — Go implementation of the Noise Protocol Framework used for the handshake.</li>
+  <li><span class="mono">github.com/refraction-networking/utls</span> — uTLS library used for browser-shaped ClientHello fingerprints.</li>
+  <li>S. Kent and K. Seo, “IP Encapsulating Security Payload (ESP),” RFC 4303 (anti-replay window), 2005.</li>
+  <li>A. Blinov, “vibe-vpn protocol specification v0.2,” <code>docs/protocol.md</code>, and “Threat model,” <code>docs/THREAT_MODEL.md</code>, this repository, 2026.</li>
+</ol>
+
+<h2 id="citation"><span class="no">11</span> Citation and artifacts</h2>
+<p>If you build on this work, please cite the specification and the repository:</p>
+<div class="bibtex">@misc{blinov2026vibevpn,
+  author = {Alexander Blinov},
+  title  = {vibe-vpn: A Transport-Agnostic VPN Protocol with a
+            Structureless Wire Format},
+  year   = {2026},
+  how    = {Research prototype and protocol specification v0.2},
+  url    = {https://github.com/aa-blinov/vibe-vpn}
+}</div>
+<ul>
+  <li>Protocol specification: <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/protocol.md">docs/protocol.md</a> · Threat model: <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/THREAT_MODEL.md">docs/THREAT_MODEL.md</a> · Verification status: <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/audit.md">docs/audit.md</a></li>
+  <li>Installer (served from this site): <code>curl -fsSL https://aa-blinov.github.io/vibe-vpn/install | bash</code></li>
+  <li>License: MIT.</li>
+</ul>
+
+<footer>
+  vibe-vpn · research prototype, not yet externally reviewed · protocol v0.2 · built with Go, Noise and ChaCha20-Poly1305<br>
+  <a href="https://github.com/aa-blinov/vibe-vpn">github.com/aa-blinov/vibe-vpn</a>
+</footer>
+
+</main>
+</body>
+</html>

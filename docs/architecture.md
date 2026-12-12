@@ -112,19 +112,17 @@ before it decrypts it.
 ### The replay window advances only after the AEAD authenticates
 
 `Keys.open` in `internal/session/session.go` opens the frame first, then
-calls `replay.Check` and `replay.Add`. The comment on
-`protocol.ReplayWindow` says the caller must check before decrypting, which
-is not what the code does, and the code order is the safe one.
+calls `replay.Check` and `replay.Add`. The sequence number lives inside the
+ciphertext, so it cannot be checked before decryption anyway, and this order
+is the safe one: a forged frame never advances the window.
 `docs/protocol.md` states the invariant as IV2.
 
 ### The first handshake message carries the session tag, not an address
 
-The comment above `crypto.Handshake` still says that the payload holds the
-requested and the assigned client IP, and that is stale. The client sends 4
-random bytes, the server rejects a first message whose payload is not
-exactly 4 bytes, and the tunnel address arrives later in the `assign`
-frame. Changing the payload length changes the two length constants in
-`handshake1` as well.
+The client sends 4 random bytes, the server rejects a first message whose
+payload is not exactly 4 bytes, and the tunnel address arrives later in the
+`assign` frame. Changing the payload length changes the two length constants
+in `handshake1` as well.
 
 ### The length of the first handshake message is the cookie discriminator
 
@@ -134,14 +132,15 @@ address inside 10 seconds makes the server ask for the cookie, and the
 client appends it to message 1 and resends. The cost is that a legitimate
 client behind a busy NAT has to answer a second round trip.
 
-### The transport selector does not select the transport
+### The transport selector selects exactly one carrier when set
 
-In `cmd/vpn/client.go`, `clientDial` puts the TLS carrier first whenever
-the configuration has a `tls:` section, and it drops the UDP fallback only
-when `transport` is `raw` or `tls`. A configuration with `transport: udp`
-and a `tls:` section still dials TLS first. The generated server listens
-for UDP on `:4433` and the generated client points its fallback at `:443`,
-so that fallback only connects once both listeners sit on the same port.
+An explicit `transport: udp|tls|raw` selects exactly that carrier on both
+sides (`transportPlan`/`servedTransports` in `cmd/vpn`): `udp` never dials
+TLS even when a `tls:` section is present. An empty selector keeps the
+multi-transport chain. The generated server listens for UDP on `:4433` and
+TLS on `:443`, so the generated client carries `udp_server` (from the
+`udp_port` in `peer.txt`) pointing its fallback at the UDP port, not at
+`server`.
 
 ### The TUN device sits behind an interface too
 

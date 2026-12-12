@@ -11,9 +11,10 @@ import (
 //
 // Message flow (XK):
 //
-//	client -> server: e, es      (payload: requested client IP)
-//	server -> client: e, ee      (payload: assigned client IP)
-//	client -> server: s, se      (payload: optional)
+//	client -> server: e, es      (payload: 4-byte random session tag)
+//	server -> client: e, ee      (payload: empty)
+//	client -> server: s, se      (payload: empty; the tunnel address arrives
+//	                              later in the encrypted `assign` frame)
 //
 // The first CipherState returned by a completed handshake encrypts
 // client->server traffic, the second encrypts server->client traffic.

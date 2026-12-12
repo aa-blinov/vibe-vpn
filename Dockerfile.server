@@ -10,11 +10,11 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -o /out/vibe-vpn ./cmd/vibe-vpn
+RUN CGO_ENABLED=0 go build -o /out/vibe-vpn ./cmd/vpn
 
 FROM debian:bookworm-slim
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends iproute2 nftables iputils-ping ca-certificates \
+    && apt-get install -y --no-install-recommends iproute2 nftables iputils-ping ca-certificates procps \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out/vibe-vpn /usr/local/bin/vibe-vpn
 VOLUME /etc/vibe-vpn

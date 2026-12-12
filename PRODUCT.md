@@ -109,8 +109,17 @@ systemd unit.
 
 Confirmed by the code:
 
-- A point-to-point IPv4 tunnel over a TUN device, with addresses handed out
-  from a pool inside the tunnel subnet and kept across a reconnect.
+- A point-to-point dual-stack (IPv4 + IPv6) tunnel over a TUN device, with
+  addresses handed out from pools inside the tunnel subnets and kept across a
+  reconnect. The server checks the source address of every tunnelled packet
+  in both families.
+- DNS through the tunnel: the server can answer DNS on the tunnel gateway
+  and forward to a configured upstream resolver; generated clients point
+  their resolver at the gateway (`setup_dns`).
+- A fail-closed kill-switch on Linux (`kill_switch`): an nftables output
+  policy that allows only loopback, the tunnel and the server endpoints.
+- Client enrollment (`vibe-vpn enroll`): generates a client keypair,
+  registers it in the server allowlist and writes the client config.
 - A Noise XK handshake with a pinned server key and an optional allowlist
   of client keys.
 - A fresh 12-byte random nonce per frame, an RFC 6479-style replay window
@@ -145,15 +154,21 @@ Deliberately not true, and worth knowing before a change:
 - The protocol has had no external security review. `docs/audit.md` says
   the review is pending, and `docs/protocol.md` lists the points a reviewer
   should attack.
-- Active probing is not mitigated. The threat model names the cookie reply
-  pattern, the HTTP answer on the TLS port and the black-hole behaviour of
-  the raw port as paths an active analyst can take.
+- Active probing is mitigated at the margins, not solved. The cookie
+  challenge is padded to handshake-message-2 length (48 bytes), malformed
+  first frames on stream transports are silently dropped (black hole), and
+  the TLS port can serve an operator-provided static site (`tls.fake_root`)
+  to browsers and probes. A determined active analyst can still fingerprint
+  the server; see `docs/THREAT_MODEL.md`.
 - There is no DDoS defence beyond the cookie and the drop of malformed
   pre-handshake traffic.
-- IPv4 only. A packet that is not IPv4 is dropped and counted on both
-  sides.
-- DNS is not tunnelled by the server; the client has to point at a
-  resolver that works.
+- The kill-switch is Linux-only. On Windows it reports unsupported (a
+  correct implementation needs a WFP filter); the client logs and continues
+  without leak protection there.
+- Multi-server roaming/clustering does not exist: one server per client
+  config, with transport fallback inside that server. Key enrollment is
+  CLI-driven (`enroll`), there is no web management panel (the loopback
+  metrics endpoint gained a read-only status page, nothing more).
 - The server is Linux-only, and the desync path needs the nfqws binary
   built from zapret.
 - The client needs root or `CAP_NET_ADMIN`, on the host that owns the
@@ -168,9 +183,9 @@ Deliberately not true, and worth knowing before a change:
 
 Open, and to be answered by the owner rather than guessed:
 
-- Who runs this, and how many clients are expected. The default subnet
-  `/24` holds 253 addresses while `max_sessions` defaults to 1024, so the
-  two defaults do not agree.
+- Who runs this, and how many clients are expected. (The default subnet is
+  now `/16` and `max_sessions` is clamped to the subnet capacity, so the
+  defaults agree; the expected fleet size is still the owner's call.)
 - Whether MIT is the intended licence. The package metadata says MIT and
   the release packages carry it, but no licence file ships in the
   repository.

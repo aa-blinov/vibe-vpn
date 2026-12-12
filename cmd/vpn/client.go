@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -39,6 +40,7 @@ func runClient(args []string) error {
 	cServer := fs.String("server", "", "auto-setup: server host:port (TLS port)")
 	cPeer := fs.String("peer", "", "auto-setup: peer directory from server setup")
 	cRawServer := fs.String("raw-server", "", "auto-setup: obfs4-style TCP fallback server host:port")
+	cUDPServer := fs.String("udp-server", "", "auto-setup: UDP fallback server host:port (default: port from the peer directory)")
 	cDesync := fs.Bool("desync", false, "auto-setup: enable nfqws desync")
 	cNfqws := fs.String("nfqws", "/usr/local/bin/nfqws", "auto-setup: path to nfqws")
 	cOut := fs.String("out", "./vibe-vpn-client", "auto-setup: output directory")
@@ -46,7 +48,7 @@ func runClient(args []string) error {
 
 	if *cfgPath == "" {
 		// One-command mode: generate everything, then run.
-		generated, err := setupClientDir(*cOut, *cServer, *cPeer, *cRawServer, *cDesync, *cNfqws)
+		generated, err := setupClientDir(*cOut, *cServer, *cPeer, *cRawServer, *cUDPServer, *cDesync, *cNfqws, nil)
 		if err != nil {
 			return err
 		}
@@ -226,11 +228,50 @@ func runClient(args []string) error {
 	}()
 
 	setupRouting := cc.SetupRouting && !*noRouting
-	onAssign := func(ip, gw net.IP, prefix int) {
-		logger.Printf("assigned %s/%d (gateway %s)", ip, prefix, gw)
+
+	// Kill-switch: fail closed before the first dial so no traffic can leak
+	// via the physical interface while the tunnel is establishing. On
+	// platforms without an implementation (Windows) this warns and continues
+	// without protection rather than pretending otherwise.
+	if cc.KillSwitch && !*noRouting {
+		allowIPs, err := resolveEndpointIPs(cc)
+		if err != nil {
+			return fmt.Errorf("kill_switch: %w", err)
+		}
+		if err := routing.SetupKillSwitch(iface.Name(), allowIPs); err != nil {
+			if errors.Is(err, routing.ErrKillSwitchUnsupported) {
+				logger.Printf("warning: kill_switch requested but not supported here: %v (continuing WITHOUT leak protection)", err)
+			} else {
+				return fmt.Errorf("kill_switch: %w", err)
+			}
+		} else {
+			logger.Printf("kill-switch active (egress limited to tunnel, loopback and %v)", allowIPs)
+			defer func() {
+				if err := routing.RemoveKillSwitch(); err != nil {
+					logger.Printf("warning: kill-switch removal: %v", err)
+				}
+			}()
+		}
+	}
+
+	onAssign := func(a session.Assignment) {
+		logger.Printf("assigned %s/%d (gateway %s)", a.IP, a.Prefix, a.Gateway)
+		if a.IP6 != nil {
+			logger.Printf("assigned IPv6 %s/%d (gateway %s)", a.IP6, a.Prefix6, a.Gateway6)
+		}
 		if setupRouting {
-			if err := routing.SetupClientTUN(iface.Name(), ip, prefix, gw, cc.Server, cc.MTU); err != nil {
+			if err := routing.SetupClientTUN(iface.Name(), a.IP, a.Prefix, a.Gateway, cc.Server, cc.MTU); err != nil {
 				logger.Printf("warning: client routing setup: %v (configure routes manually)", err)
+			}
+			if a.IP6 != nil {
+				if err := routing.SetupClientTUN6(iface.Name(), a.IP6, a.Gateway6, a.Prefix6); err != nil {
+					logger.Printf("warning: client IPv6 routing setup: %v (configure routes manually)", err)
+				}
+			}
+			if cc.SetupDNS {
+				if err := routing.SetupClientDNS(iface.Name(), a.Gateway); err != nil {
+					logger.Printf("warning: client DNS setup: %v (point your resolver at %s manually)", err, a.Gateway)
+				}
 			}
 		}
 	}
@@ -262,30 +303,113 @@ func runClient(args []string) error {
 	return nil
 }
 
+// resolveEndpointIPs resolves every configured server endpoint (server,
+// udp_server, raw_server) to IP literals for the kill-switch allowlist.
+// A hostname that does not resolve is a hard error: a kill-switch that
+// cannot name its exception must fail closed, not start unprotected.
+func resolveEndpointIPs(cc *config.Client) ([]string, error) {
+	seen := map[string]bool{}
+	var out []string
+	for _, ep := range []string{cc.Server, cc.UDPServer, cc.RawServer} {
+		if ep == "" {
+			continue
+		}
+		host, _, err := net.SplitHostPort(ep)
+		if err != nil {
+			return nil, fmt.Errorf("endpoint %q: %w", ep, err)
+		}
+		if ip := net.ParseIP(host); ip != nil {
+			if !seen[ip.String()] {
+				seen[ip.String()] = true
+				out = append(out, ip.String())
+			}
+			continue
+		}
+		ips, err := net.LookupIP(host)
+		if err != nil {
+			return nil, fmt.Errorf("endpoint %q: cannot resolve for kill_switch: %w", ep, err)
+		}
+		for _, ip := range ips {
+			if !seen[ip.String()] {
+				seen[ip.String()] = true
+				out = append(out, ip.String())
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no server endpoint configured")
+	}
+	return out, nil
+}
+
 // clientDial returns a transport dialer that tries the configured transports in
 // order and returns the first that succeeds. This gives the client redundancy:
 // if the primary (e.g. TLS on 443) is blocked, it falls back to the next one
 // (raw TCP or UDP) transparently on each reconnect.
+//
+// An explicit `transport:` selects exactly that carrier: `udp` never dials
+// TLS even when a tls section is present, `tls` never falls back to UDP, and
+// `raw` uses only raw_server. An empty selector keeps the legacy chain:
+// TLS (when a tls section is present), then raw, then UDP. The UDP leg dials
+// udp_server when set, otherwise server — the generated server listens for
+// UDP on :4433 and TLS on :443, so generated clients set udp_server.
+// transportPlan lists the carriers clientDial will try, in order, for a
+// client config. It is pure so the selector semantics can be tested without
+// dialing anything.
+func transportPlan(cc *config.Client) []string {
+	sel := cc.Transport
+	plan := []string{}
+	if (sel == "" || sel == "tls") && cc.TLS != nil {
+		plan = append(plan, "tls")
+	}
+	if (sel == "" || sel == "raw") && cc.RawServer != "" {
+		plan = append(plan, "raw")
+	}
+	if sel == "" || sel == "udp" {
+		if udpAddr(cc) != "" {
+			plan = append(plan, "udp")
+		}
+	}
+	return plan
+}
+
+// udpAddr is the UDP endpoint: udp_server when set, otherwise server.
+func udpAddr(cc *config.Client) string {
+	if cc.UDPServer != "" {
+		return cc.UDPServer
+	}
+	return cc.Server
+}
+
 func clientDial(cc *config.Client, logger *log.Logger) (func() (transport.Transport, error), error) {
 	var dialers []func() (transport.Transport, error)
 
-	if cc.TLS != nil {
+	want := func(name string) bool {
+		for _, n := range transportPlan(cc) {
+			if n == name {
+				return true
+			}
+		}
+		return false
+	}
+
+	if want("tls") {
 		d, err := tlsDialer(cc, logger)
 		if err != nil {
 			return nil, err
 		}
 		dialers = append(dialers, d)
 	}
-	if cc.RawServer != "" {
+	if want("raw") {
 		rs := cc.RawServer
 		logger.Printf("raw transport fallback to %s (obfs4-style, no TLS)", rs)
 		dialers = append(dialers, func() (transport.Transport, error) {
 			return rawtcp.Dial(rs)
 		})
 	}
-	if cc.Transport != "raw" && cc.Transport != "tls" {
-		if cc.Server != "" {
-			srv := cc.Server
+	if want("udp") {
+		srv := udpAddr(cc)
+		if srv != "" {
 			logger.Printf("udp transport fallback to %s", srv)
 			dialers = append(dialers, func() (transport.Transport, error) {
 				return udp.Dial(srv)

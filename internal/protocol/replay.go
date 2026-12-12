@@ -3,8 +3,9 @@ package protocol
 // ReplayWindow implements a sliding-window anti-replay filter in the style of
 // RFC 6479. A packet is accepted if its sequence number is larger than any seen
 // so far, or falls inside the window on a bit that is not yet set. The caller
-// must call Check before decrypting and Add after a successful decryption so
-// that forged frames cannot advance the window.
+// decrypts first and only then calls Check+Add, so that forged frames cannot
+// advance the window (the sequence number lives inside the ciphertext, so it
+// cannot be checked before decryption anyway).
 type ReplayWindow struct {
 	size uint64
 	high uint64 // highest accepted sequence number

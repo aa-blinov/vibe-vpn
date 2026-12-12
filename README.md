@@ -1,8 +1,8 @@
 # vibe-vpn
 
-vibe-vpn builds a point-to-point IPv4 tunnel between a Linux server and a
-client, and keeps the carrier under that tunnel separate from the session
-above it. The tunnel runs over UDP, over TLS with a browser-shaped
+vibe-vpn builds a point-to-point dual-stack tunnel between a Linux server
+and a client, and keeps the carrier under that tunnel separate from the
+session above it. The tunnel runs over UDP, over TLS with a browser-shaped
 ClientHello, or over a bare TCP port that answers with random bytes, and any
 of the three can be swapped without touching the handshake or the keys. It is
 a research prototype for traffic-shaping experiments, and the threat model
@@ -10,6 +10,10 @@ under `docs/` states plainly where the guarantees stop.
 
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 [![Build](https://github.com/aa-blinov/vibe-vpn/actions/workflows/ci.yml/badge.svg)](https://github.com/aa-blinov/vibe-vpn/actions/workflows/ci.yml)
+[![Pages](https://img.shields.io/badge/GitHub%20Pages-live-brightgreen)](https://aa-blinov.github.io/vibe-vpn/)
+
+**Project page (paper-style overview, evaluation and citations):**
+<https://aa-blinov.github.io/vibe-vpn/>
 
 ---
 
@@ -43,7 +47,7 @@ ping 10.77.0.1
 ```
 
 `10.77.0.1` is the server's tunnel gateway, the first usable address of the
-default `10.77.0.0/24` subnet.
+default `10.77.0.0/16` subnet.
 
 `vibe-vpn.sh` asks the same questions interactively and can install the
 systemd unit for you:
@@ -71,10 +75,12 @@ same session layer and the same three carriers.
 
 ## What it does
 
-- **Carries IPv4 through a TUN device.** The client and the server each open
-  a tunnel interface, and the server hands the client an address out of a
-  pool inside the tunnel subnet. IPv6 is dropped and counted; there is no
-  IPv6 support in this version.
+- **Carries IPv4 and IPv6 through a TUN device.** The client and the server
+  each open a tunnel interface, and the server hands the client an address
+  out of a pool inside the tunnel subnet, plus a ULA address from `subnet6`
+  when configured (source addresses are verified on the server for both
+  families). The server can also answer DNS on the tunnel gateway, so
+  clients resolving via the gateway get DNS through the tunnel.
 - **Encrypts with the Noise protocol.** The handshake is
   `Noise_XK_25519_ChaChaPoly_SHA256`: X25519 key agreement,
   ChaCha20-Poly1305 for every frame, SHA-256 for the transcript, and
@@ -162,11 +168,11 @@ what tells the receiver how much of the tail is padding.
 | handshake1 | `0x01` | client to server | raw Noise XK message 1, carries the session tag |
 | handshake2 | `0x02` | server to client | raw Noise XK message 2 |
 | handshake3 | `0x03` | client to server | raw Noise XK message 3, carries the client static key |
-| data | `0x04` | both | an IPv4 packet |
+| data | `0x04` | both | an IPv4 or IPv6 packet |
 | keepalive | `0x05` | both | an 8-byte timestamp the server echoes back |
 | close | `0x06` | both | an authenticated close |
 | rekey1..3 | `0x07`..`0x09` | both | a fresh Noise handshake inside an AEAD frame |
-| assign | `0x0A` | server to client | prefix, client address and gateway |
+| assign | `0x0A` | server to client | IPv4 prefix/address/gateway, then IPv6 prefix/address/gateway (v2; v1 IPv4-only still accepted) |
 | decoy | `0x0B` | both | cover traffic, authenticated and discarded |
 
 The three handshake messages are raw Noise messages with no framing at all;
@@ -176,7 +182,7 @@ assigns the tunnel address in the first encrypted frame.
 
 | Path | What it holds |
 | --- | --- |
-| `cmd/vpn/` | The CLI: `server`, `client`, `setup`, `keygen`, `certgen`, `status`, `quick`. |
+| `cmd/vpn/` | The CLI: `server`, `client`, `setup`, `enroll`, `keygen`, `certgen`, `status`, `quick`. |
 | `internal/crypto/` | The Noise handshake wrapper, key encoding, passphrase-encrypted keys, handshake cookies. |
 | `internal/session/` | The session state machine, the server session manager, the address pool, the statistics. |
 | `internal/framing/` | The wire format, the padding policies, the jitter decorator. |
@@ -198,7 +204,8 @@ examples in `configs/` carry every key with a comment.
 | `server` | none | Required. The server address as `host:port`. |
 | `private_key` / `private_key_encrypted` | none | Exactly one is required. The encrypted form is a `vibe-vpn keygen -encrypt` blob. |
 | `server_public_key` | none | Required. The server's X25519 public key, pinned by the client. |
-| `transport` | empty | `udp`, `tls` or `raw`. Empty picks TLS when a `tls:` section is present and UDP otherwise. |
+| `transport` | empty | `udp`, `tls` or `raw`. Empty tries TLS (when a `tls:` section is present), then raw, then UDP. An explicit value selects exactly that carrier. |
+| `udp_server` | `server` | UDP endpoint `host:port` when it differs from `server` (the generated server listens for UDP on `:4433`, TLS on `:443`). |
 | `mtu` | `1280` | Tunnel MTU. Must be between 576 and 65535. |
 | `client_ip` | empty | A preferred address inside the server subnet. |
 | `keepalive_interval` | `20` | Seconds between keepalives. Must be smaller than `session_timeout`. |
@@ -206,6 +213,8 @@ examples in `configs/` carry every key with a comment.
 | `rekey_after_packets` | `268435456` | Packets in a key's lifetime before a rekey. |
 | `rekey_after_seconds` | `120` | Seconds in a key's lifetime before a rekey. |
 | `setup_routing` | `false` | Configure the TUN address and the routes on start. |
+| `setup_dns` | `false` | Point the system resolver at the tunnel gateway (needs `setup_routing` and server `dns`). |
+| `kill_switch` | `false` | Fail closed (Linux nftables): only tunnel, loopback and server egress allowed. On Windows currently unsupported — see docs. |
 | `raw_server` | empty | A `host:port` for the bare TCP fallback carrier. |
 | `stats_interval` | `15` | Seconds between statistics lines. |
 | `metrics` | empty | A loopback address for the Prometheus endpoint. |
@@ -223,7 +232,9 @@ examples in `configs/` carry every key with a comment.
 | `raw.listen` | none | The bare TCP listener, which runs beside the other two. |
 | `private_key` / `private_key_encrypted` | none | Exactly one is required. |
 | `interface` | `vpn0` | The server's tunnel interface. |
-| `subnet` | `10.77.0.0/24` | The tunnel subnet. Its first address is the gateway. |
+| `subnet` | `10.77.0.0/16` | The tunnel subnet. Its first address is the gateway. |
+| `subnet6` | `fd00:77::/64` | The IPv6 ULA tunnel subnet (empty disables IPv6). |
+| `dns` | empty | Upstream resolver `host:port`; when set the server answers DNS on the gateway `:53`. |
 | `outbound_interface` | `eth0` | The interface the NAT rule sends traffic out of. |
 | `nat` | `false` | Install the nftables masquerade. The generated `server.yaml` sets it to `true`. |
 | `peers` | empty | Client public keys allowed to connect. Empty allows any client that holds the server key. |
@@ -252,7 +263,7 @@ its own sends:
 
 ```bash
 make build         # build ./bin/vibe-vpn
-make test          # unit tests, ./internal/... only
+make test          # unit tests, ./internal/... ./cmd/...
 make cover         # the same suite with per-package coverage
 make vet           # go vet ./...
 make integration   # real TUN devices in a network namespace (root)
@@ -261,12 +272,29 @@ make install       # the binary, the systemd units and the example configs
 ```
 
 `make integration` and `make soak` need root, `iproute2`, `nftables` and
-`/dev/net/tun`. `make test` covers the packages under `internal/`; the test
-in `cmd/vpn/` is not part of it.
+`/dev/net/tun`. `make test` covers the packages under `internal/` and
+`cmd/vpn/`.
 
 CI runs `gofmt`, `go vet`, `staticcheck`, `gosec`, `govulncheck`, the unit
 tests under the race detector, three fuzz targets and the integration test
 on every pull request.
+
+## Citing
+
+If you use this work, please cite the project page / specification.
+Machine-readable metadata is in [CITATION.cff](CITATION.cff) (GitHub renders
+a “Cite this repository” button from it):
+
+```bibtex
+@misc{blinov2026vibevpn,
+  author = {Alexander Blinov},
+  title  = {vibe-vpn: A Transport-Agnostic VPN Protocol with a
+            Structureless Wire Format},
+  year   = {2026},
+  how    = {Research prototype and protocol specification v0.2},
+  url    = {https://github.com/aa-blinov/vibe-vpn}
+}
+```
 
 ## License
 

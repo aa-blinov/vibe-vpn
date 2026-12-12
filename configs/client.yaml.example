@@ -2,7 +2,10 @@
 # `vibe-vpn keygen`.
 client:
   server: SERVER_PUBLIC_IP:443
-  # transport: udp   # udp (default) | tls | raw
+  # transport: udp   # udp | tls | raw; empty = TLS -> raw -> UDP fallback chain.
+  # Explicit transport selects exactly that carrier (udp never dials TLS).
+  # UDP endpoint when it differs from `server` (generated server: UDP :4433, TLS :443):
+  # udp_server: SERVER_PUBLIC_IP:4433
   private_key: CHANGE_ME_CLIENT_PRIVATE_KEY
   # private_key_encrypted: <blob from `vibe-vpn keygen -encrypt`>  # passphrase-protected
   server_public_key: CHANGE_ME_SERVER_PUBLIC_KEY
@@ -13,6 +16,11 @@ client:
   # through the tunnel, with the VPN server's own address pinned to the real
   # network so the tunnel does not capture itself).
   setup_routing: true
+  # Point the system resolver at the tunnel gateway (server needs `dns:` set).
+  # setup_dns: true
+  # Fail closed while enabled (Linux nftables): no egress except via the
+  # tunnel, loopback, and the server endpoints themselves.
+  # kill_switch: true
   keepalive_interval: 10
   session_timeout: 300
   rekey_after_packets: 268435456

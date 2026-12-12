@@ -23,6 +23,12 @@ const (
 	// DefaultRekeySeconds matches WireGuard's short-lived session cadence:
 	// transport keys are rotated roughly every two minutes.
 	DefaultRekeySeconds = 120
+	// DefaultSubnet is the IPv4 tunnel subnet handed out when subnet is
+	// unset. A /16 holds ~65k clients, comfortably above the default
+	// max_sessions of 1024 (the old /24 default held only 253).
+	DefaultSubnet = "10.77.0.0/16"
+	// DefaultSubnet6 is the IPv6 ULA subnet handed out when subnet6 is unset.
+	DefaultSubnet6 = "fd00:77::/64"
 )
 
 // Client is the client side configuration.
@@ -39,9 +45,12 @@ type Client struct {
 	RekeyAfterPackets   uint64     `yaml:"rekey_after_packets,omitempty"`
 	RekeyAfterSeconds   int        `yaml:"rekey_after_seconds,omitempty"`
 	RawServer           string     `yaml:"raw_server,omitempty"` // optional obfs4-style TCP fallback (host:port)
+	UDPServer           string     `yaml:"udp_server,omitempty"` // optional UDP endpoint (host:port); defaults to Server. Set this when the UDP listener sits on a different port than the TLS one (the generated server listens for UDP on :4433 while TLS is on :443).
 	SetupRouting        bool       `yaml:"setup_routing"`
-	Metrics             string     `yaml:"metrics,omitempty"` // loopback address for /metrics
-	Ctl                 string     `yaml:"ctl,omitempty"`     // unix socket path for `vibe-vpn status`
+	SetupDNS            bool       `yaml:"setup_dns,omitempty"`   // point the system resolver at the tunnel gateway (requires setup_routing)
+	KillSwitch          bool       `yaml:"kill_switch,omitempty"` // fail closed: block non-tunnel egress while enabled
+	Metrics             string     `yaml:"metrics,omitempty"`     // loopback address for /metrics
+	Ctl                 string     `yaml:"ctl,omitempty"`         // unix socket path for `vibe-vpn status`
 	TLS                 *ClientTLS `yaml:"tls,omitempty"`
 	Desync              *Desync    `yaml:"desync,omitempty"`
 	Shaping             Shaping    `yaml:"shaping,omitempty"`
@@ -89,6 +98,8 @@ type Server struct {
 	PrivateKeyEncrypted string     `yaml:"private_key_encrypted,omitempty"` // passphrase-protected key blob
 	Interface           string     `yaml:"interface"`
 	Subnet              string     `yaml:"subnet"`
+	Subnet6             string     `yaml:"subnet6,omitempty"` // optional IPv6 ULA subnet for dual-stack tunnels (e.g. fd00:77::/64); empty disables IPv6
+	DNS                 string     `yaml:"dns,omitempty"`     // upstream resolver host:port; when set, the server answers DNS on the tunnel gateway :53
 	OutboundInterface   string     `yaml:"outbound_interface,omitempty"`
 	NAT                 bool       `yaml:"nat"`
 	Peers               []string   `yaml:"peers,omitempty"`
@@ -117,6 +128,10 @@ type ServerTLS struct {
 	Listen string `yaml:"listen,omitempty"`
 	Cert   string `yaml:"cert,omitempty"`
 	Key    string `yaml:"key,omitempty"`
+	// FakeRoot optionally points at a directory of static files served to
+	// browsers/probes that connect to the TLS port without the tunnel magic,
+	// so the port presents a plausible web site instead of a fixed stub page.
+	FakeRoot string `yaml:"fake_root,omitempty"`
 }
 
 // Shaping configures the wire-level traffic-shaping policy (padding, jitter,
@@ -192,13 +207,16 @@ func (s *Server) ApplyDefaults() {
 		s.Interface = "vpn0"
 	}
 	if s.Subnet == "" {
-		s.Subnet = "10.77.0.0/24"
+		s.Subnet = DefaultSubnet
 	}
 	if s.OutboundInterface == "" {
 		s.OutboundInterface = "eth0"
 	}
 	if s.MTU == 0 {
 		s.MTU = DefaultMTU
+	}
+	if s.Subnet6 == "" {
+		s.Subnet6 = DefaultSubnet6
 	}
 	if s.Keepalive == 0 {
 		s.Keepalive = DefaultKeepalive
@@ -250,7 +268,12 @@ func (c *Client) Validate() error {
 			return fmt.Errorf("client: raw_server %q: %w", c.RawServer, err)
 		}
 	}
-	if err := validateTransport(c.Transport, c.TLS != nil); err != nil {
+	if c.UDPServer != "" {
+		if _, _, err := net.SplitHostPort(c.UDPServer); err != nil {
+			return fmt.Errorf("client: udp_server %q: %w", c.UDPServer, err)
+		}
+	}
+	if err := validateTransport(c.Transport, c.TLS != nil, c.RawServer != ""); err != nil {
 		return err
 	}
 	if err := validateMetrics(c.Metrics); err != nil {
@@ -267,8 +290,24 @@ func (s *Server) Validate() error {
 	if (s.PrivateKey == "") == (s.PrivateKeyEncrypted == "") {
 		return errors.New("server: exactly one of private_key or private_key_encrypted is required")
 	}
-	if _, _, err := net.ParseCIDR(s.Subnet); err != nil {
+	if _, n, err := net.ParseCIDR(s.Subnet); err != nil {
 		return fmt.Errorf("server: subnet %q: %w", s.Subnet, err)
+	} else if n.IP.To4() == nil {
+		return fmt.Errorf("server: subnet %q is not IPv4", s.Subnet)
+	}
+	if s.Subnet6 != "" {
+		_, n6, err := net.ParseCIDR(s.Subnet6)
+		if err != nil {
+			return fmt.Errorf("server: subnet6 %q: %w", s.Subnet6, err)
+		}
+		if n6.IP.To4() != nil {
+			return fmt.Errorf("server: subnet6 %q is not IPv6", s.Subnet6)
+		}
+	}
+	if s.DNS != "" {
+		if _, _, err := net.SplitHostPort(s.DNS); err != nil {
+			return fmt.Errorf("server: dns %q: %w", s.DNS, err)
+		}
 	}
 	if s.MTU < 576 || s.MTU > 65535 {
 		return fmt.Errorf("server: mtu %d out of range [576, 65535]", s.MTU)
@@ -290,13 +329,18 @@ func (s *Server) Validate() error {
 		if st, err := os.Stat(s.TLS.Key); err != nil || st.IsDir() {
 			return fmt.Errorf("server: tls.key %q: %w", s.TLS.Key, err)
 		}
+		if s.TLS.FakeRoot != "" {
+			if st, err := os.Stat(s.TLS.FakeRoot); err != nil || !st.IsDir() {
+				return fmt.Errorf("server: tls.fake_root %q: %w", s.TLS.FakeRoot, err)
+			}
+		}
 	}
 	if s.Raw != nil {
 		if s.Raw.Listen == "" {
 			return errors.New("server: raw requires listen")
 		}
 	}
-	if err := validateTransport(s.Transport, s.TLS != nil); err != nil {
+	if err := validateTransport(s.Transport, s.TLS != nil, s.Raw != nil); err != nil {
 		return err
 	}
 	if err := validateMetrics(s.Metrics); err != nil {
@@ -325,9 +369,11 @@ func validateMetrics(addr string) error {
 	return nil
 }
 
-// validateTransport checks the transport selector. An empty value falls back
-// to tls when a tls section is present, otherwise udp.
-func validateTransport(sel string, tlsPresent bool) error {
+// validateTransport checks the transport selector. An empty value enables
+// every configured carrier (the generated multi-transport setup); an explicit
+// value selects exactly that carrier, so tls requires a tls section and raw
+// requires a raw endpoint on the same side.
+func validateTransport(sel string, tlsPresent, rawPresent bool) error {
 	switch sel {
 	case "", "udp", "tls", "raw":
 	default:
@@ -335,6 +381,9 @@ func validateTransport(sel string, tlsPresent bool) error {
 	}
 	if sel == "tls" && !tlsPresent {
 		return errors.New("transport: tls requires a tls section")
+	}
+	if sel == "raw" && !rawPresent {
+		return errors.New("transport: raw requires a raw_server/raw listen endpoint")
 	}
 	return nil
 }

@@ -6,7 +6,9 @@ vibe-vpn precisely enough that a reviewer can check the implementation
 states the security properties the protocol claims, the invariants it relies
 on, and the points that deserve scrutiny.
 
-Version: 0.1 (as implemented). Review status: pending external review.
+Version: 0.2 (as implemented; assign frame v2 adds IPv6 addressing, v1
+IPv4-only assignments are still accepted by clients). Review status:
+pending external review.
 
 ## 1. Notation and scope
 
@@ -44,7 +46,10 @@ additional framing:
 | 3    | client→server | XK message 3, payload = empty      | 0 bytes          |
 
 The session tag is 4 random bytes chosen by the client. It is encrypted inside
-message 1 (XK encrypts all payloads).
+message 1 (XK encrypts all payloads), which is therefore 52 bytes on the wire
+(32-byte ephemeral + AEAD tag over the 4-byte payload). Under handshake flood
+the server replies with a 32-byte cookie instead of message 2; the client
+appends it to message 1 (84 bytes) and resends.
 
 ### 3.2 Session frames
 
@@ -89,9 +94,12 @@ The ciphertext is over the inner plaintext:
 | 0x0A  | assign     | server→client | AEAD frame  |
 | 0x0B  | decoy      | both         | AEAD frame  |
 
-Payloads: `data` = IPv4 packet; `keepalive` = 8-byte monotonic cookie;
-`assign` = `[prefix:1][client IP:4][gateway IP:4]`; `rekey*` = raw Noise
-message; `decoy`/`close` = arbitrary bytes.
+Payloads: `data` = an IPv4 or IPv6 packet; `keepalive` = 8-byte monotonic
+cookie; `assign` v2 = `[prefix4:1][client IP4:4][gateway IP4:4][prefix6:1]
+[client IP6:16][gateway IP6:16]` (IPv6 fields zero when disabled; the v1
+form is the first 9 bytes); `rekey*` = raw Noise message; `decoy`/`close` =
+arbitrary bytes. The server verifies the source address of every `data`
+packet against the address(es) assigned to that session, in both families.
 
 ## 4. Handshake
 
@@ -178,9 +186,12 @@ The protocol does **not** claim:
   profiles, cover traffic, browser TLS fingerprint) raises the cost of passive
   classification but is not a cryptographic property. Any fixed protocol can
   be fingerprinted by a determined active adversary.
-- **Availability** beyond bounded effort: there is no COOKIE-style
-  anti-spoofing mechanism; a spoofed-source handshake flood consumes a session
-  slot until the handshake timeout or `MaxSessions` is reached.
+- **Availability** beyond bounded effort: the handshake cookie (a 32-byte
+  token bound to the client address and an hour window, demanded after 20
+  handshakes from one address in 10 seconds and appended to message 1, which
+  grows it from 52 to 84 bytes) raises the cost of spoofed-source floods, but
+  a flood still consumes session slots until the handshake timeout or
+  `MaxSessions` is reached.
 - **Key-at-rest protection** unless `keygen -encrypt` is used (scrypt +
   ChaCha20-Poly1305).
 
