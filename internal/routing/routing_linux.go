@@ -137,7 +137,7 @@ func SetupClientDNS(_ string, dnsIP net.IP) error {
 	if out == string(raw) {
 		return nil
 	}
-	return os.WriteFile(path, []byte(out), 0o644) // #nosec G306 -- resolv.conf is world-readable by convention
+	return os.WriteFile(path, []byte(out), 0o644) // #nosec G306 G703 -- fixed system path /etc/resolv.conf; world-readable by convention
 }
 
 // withNameserver returns resolv.conf content with "nameserver <ip>" as the

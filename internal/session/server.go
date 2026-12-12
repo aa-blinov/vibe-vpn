@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"errors"
 	"log"
 	"net"
@@ -1000,12 +1001,8 @@ func (p *ipPool6) addrAt(i uint64) net.IP {
 	var b [16]byte
 	copy(b[:], p.base[:])
 	// Add i into the low 64 bits (subnets are /64 or larger here).
-	for j := 15; j >= 8 && i > 0; j-- {
-		sum := uint16(b[j]) + uint16(i&0xff)
-		b[j] = byte(sum)
-		carry := sum >> 8
-		i = (i >> 8) + uint64(carry)
-	}
+	v := binary.BigEndian.Uint64(b[8:16]) + i
+	binary.BigEndian.PutUint64(b[8:16], v)
 	return append(net.IP(nil), b[:]...)
 }
 

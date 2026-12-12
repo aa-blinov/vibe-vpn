@@ -62,7 +62,7 @@ func enrollClient(serverCfgPath, out, serverAddr, peerDir, rawServer, udpServer 
 	if err != nil {
 		return "", "", err
 	}
-	if err := os.WriteFile(serverCfgPath+".bak", raw, 0o600); err != nil {
+	if err := os.WriteFile(serverCfgPath+".bak", raw, 0o600); err != nil { // #nosec G703 -- operator's own server config path from -config
 		return "", "", fmt.Errorf("enroll: backup: %w", err)
 	}
 
