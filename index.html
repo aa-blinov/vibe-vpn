@@ -16,7 +16,15 @@
     font-family:Georgia,'Times New Roman',serif;font-size:18px;line-height:1.65}
   .page{max-width:920px;margin:28px auto;background:var(--paper);
     padding:64px 72px 56px;box-shadow:0 2px 24px rgba(0,0,0,.18);border:1px solid var(--line)}
-  @media(max-width:760px){.page{padding:32px 22px;margin:0;border:none}}
+  @media screen and (max-width:760px){
+    .page{padding:28px 16px;margin:0;border:none}
+    h1{font-size:25px}
+    h2{font-size:20px}
+    table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:14px}
+    .figcap{font-size:13px;padding:0 4px;overflow-wrap:break-word}
+    .meta{overflow-wrap:anywhere}
+    pre{font-size:13px}
+  }
   .masthead{text-align:center;border-bottom:3px double var(--ink);padding-bottom:26px;margin-bottom:30px}
   .journal{font-size:13px;letter-spacing:.22em;text-transform:uppercase;color:var(--muted)}
   h1{font-size:34px;line-height:1.2;margin:16px 0 10px;font-weight:700}
