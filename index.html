@@ -56,6 +56,8 @@
   .bibtex{background:var(--code);border:1px solid var(--line);padding:14px 18px;font-size:13.5px;overflow-x:auto;white-space:pre}
   footer{margin-top:48px;border-top:3px double var(--ink);padding-top:16px;font-size:13.5px;color:var(--muted);text-align:center}
   .badge{display:inline-block;border:1px solid var(--accent2);color:var(--accent2);padding:1px 10px;border-radius:20px;font-size:12.5px;letter-spacing:.08em;text-transform:uppercase;margin:0 3px}
+  figure{margin:18px 0 8px;text-align:center}
+  figure img{max-width:100%;height:auto}
   @media print{body{background:#fff}.page{box-shadow:none;border:none;margin:0;max-width:none}nav.toc{display:none}}
 </style>
 </head>
@@ -72,7 +74,9 @@
     Protocol version 0.2 · 2026 ·
     <a href="https://github.com/aa-blinov/vibe-vpn">github.com/aa-blinov/vibe-vpn</a> ·
     <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/protocol.md">protocol specification</a> ·
-    <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/THREAT_MODEL.md">threat model</a>
+    <a href="https://github.com/aa-blinov/vibe-vpn/blob/main/docs/THREAT_MODEL.md">threat model</a> ·
+    <a href="vibe-vpn.pdf">PDF</a> ·
+    <a href="https://github.com/aa-blinov/vibe-vpn/releases/tag/v0.2.0">release v0.2.0</a>
   </p>
   <p><span class="badge">Noise XK</span><span class="badge">ChaCha20-Poly1305</span><span class="badge">Dual-stack</span><span class="badge">MIT</span></p>
 </header>
@@ -90,6 +94,7 @@
     <li><a href="#evaluation">Evaluation</a></li>
     <li><a href="#limitations">Limitations and future work</a></li>
     <li><a href="#conclusion">Conclusion</a></li>
+    <li><a href="#availability">Data and code availability</a></li>
     <li><a href="#references">References</a></li>
     <li><a href="#citation">Citation</a></li>
   </ol>
@@ -111,6 +116,20 @@
   <li><b>Scope.</b> Point-to-point tunnels between one Linux server and its clients (Linux and Windows clients), IPv4+IPv6, inside one administrative domain. Multi-server roaming, clustering and a management UI are explicitly future work (§8), not hidden gaps.</li>
 </ul>
 
+<h3>1.1 Related work</h3>
+<p>WireGuard [2] established the modern minimalist design point — Noise-based handshake, ChaCha20-Poly1305 transport, small trusted computing base — but fixes the carrier (UDP) and exposes a plaintext message-type header and fixed-size handshake messages; subsequent DPI research, and the AmneziaWG fork [8], exist precisely because that shape is fingerprintable. AmneziaWG adds junk packets, randomised message padding and header mangling around the WireGuard handshake — strong evidence that the carrier/shaping layer, not the cryptography, is the contested surface — at the cost of remaining a WireGuard-shaped protocol underneath. OpenVPN takes the opposite extreme: maximal configurability over TLS/UDP with a plaintext opcode, at the cost of a large code base and a heavier handshake. vibe-vpn follows WireGuard's cryptographic minimalism while generalising the layer AmneziaWG patches: there is no plaintext header to mangle (§3.2), and the carrier is an interface, not a constant (§4).</p>
+<table>
+  <tr><th>Property</th><th>WireGuard [2]</th><th>AmneziaWG [8]</th><th>OpenVPN</th><th>vibe-vpn (this work)</th></tr>
+  <tr><td>Carriers</td><td>UDP only</td><td>UDP only</td><td>UDP or TCP/TLS</td><td>UDP, TLS (browser-shaped), raw TCP — selectable per config</td></tr>
+  <tr><td>Plaintext wire structure</td><td>4-byte message type + fixed handshake sizes</td><td>Mangled/padded headers, junk packets</td><td>Opcode byte in clear</td><td>None: nonce + ciphertext only</td></tr>
+  <tr><td>Handshake</td><td>Noise IK</td><td>Noise IK + obfuscation params</td><td>TLS (PKI)</td><td>Noise XK, pinned server key, cookie under flood</td></tr>
+  <tr><td>IPv6 in tunnel</td><td>Yes</td><td>Yes</td><td>Yes</td><td>Yes (assign v2, source-checked)</td></tr>
+  <tr><td>DNS through tunnel</td><td>Operator's resolver choice</td><td>Same</td><td>Operator's</td><td>Gateway forwarder built in (<code>dns:</code>)</td></tr>
+  <tr><td>Kill-switch</td><td>External tooling</td><td>External tooling</td><td>External tooling</td><td>Built-in, fail-closed (Linux nftables)</td></tr>
+  <tr><td>Shaping as policy</td><td>—</td><td>Junk/padding params</td><td>—</td><td>Padding profiles + jitter + cover frames, per-side policy objects</td></tr>
+</table>
+<p class="figcap">Table 1 — Related systems, summarised from their public specifications and documentation. The comparison isolates the axis this work varies: what the carrier looks like, independently of the session cryptography.</p>
+
 <h2 id="requirements"><span class="no">2</span> Design requirements and their justification</h2>
 <p>Each requirement below is stated with the failure it prevents; the protocol in §3 is the minimal mechanism satisfying the table.</p>
 <table>
@@ -130,15 +149,13 @@
 <h2 id="protocol"><span class="no">3</span> Protocol design</h2>
 <h3>3.1 Handshake</h3>
 <p>Noise XK (<code>Noise_XK_25519_ChaChaPoly_SHA256</code>, prologue <code>NotVPN_1</code>) [1][5]: X25519 key agreement, ChaCha20-Poly1305 [3] for every encrypted payload, SHA-256 transcript. Messages are raw Noise messages with no added framing:</p>
-<pre><code>C → S: e, es    payload = 4-byte random session tag      (52 bytes on the wire)
-S → C: e, ee    payload = empty                          (48 bytes)
-C → S: s, se    payload = empty                          (48 bytes)  → Split()</code></pre>
+<figure><img src="assets/fig-handshake.svg" alt="Noise XK handshake message flow" width="860"></figure>
+<p class="figcap">Figure 1 — Handshake message flow. The dashed path is taken only under handshake flood.</p>
 <p>The first message's <em>length is the cookie discriminator</em>: the server accepts 52 bytes, or 84 with a 32-byte cookie appended, and silently drops anything else. Under flood, the server replies with a 48-byte challenge — cookie ‖ random filler, indistinguishable in length from message 2 — and the client resends message 1 with the cookie appended. The cost, one extra round trip for clients behind busy NATs, is the price of not offering a free Diffie–Hellman oracle.</p>
 
 <h3>3.2 Session frames</h3>
-<pre><code>wire:      [ nonce : 12 random bytes ][ ChaCha20-Poly1305 ciphertext ]
-plaintext: [ tag:4 ][ type:1 ][ seq:4 ][ payload-len:2 ][ payload ][ padding… ]</code></pre>
-<p class="figcap">Figure 1 — Session frame. Everything an observer might classify is inside the ciphertext.</p>
+<figure><img src="assets/fig-frame.svg" alt="Session frame format" width="860"></figure>
+<p class="figcap">Figure 2 — Session frame. Everything an observer might classify is inside the ciphertext.</p>
 <p>Message types: <code>data</code> (0x04, an IPv4 or IPv6 packet), <code>keepalive</code>, <code>close</code>, <code>rekey1..3</code>, <code>assign</code> (0x0A), <code>decoy</code>. The v2 <code>assign</code> payload carries both families — <code>[prefix4][IP4][GW4][prefix6][IP6][GW6]</code> — with zeroed IPv6 fields when disabled; clients still parse the v1 9-byte IPv4-only form. Padding is authenticated and discarded; the length field inside the ciphertext tells the receiver where the payload ends.</p>
 
 <h3>3.3 Invariants</h3>
@@ -172,7 +189,10 @@ plaintext: [ tag:4 ][ type:1 ][ seq:4 ][ payload-len:2 ][ payload ][ padding… 
   <tr><td>Full stack, one packet in flight</td><td class="num">45.9 µs/pkt</td><td class="num">0</td><td>Loopback UDP, fake TUNs, 120 B packets</td></tr>
   <tr><td>Full stack, pipelined</td><td class="num">16.0 µs/pkt</td><td class="num">0</td><td>Same; 7.48 MB/s at 120 B (≈62k pkt/s)</td></tr>
   <tr><td>Same, previously recorded (Linux, <code>docs/audit.md</code>)</td><td class="num">8–9 µs/pkt</td><td class="num">0</td><td>110–125k pkt/s; 13–15 MB/s at 100 B</td></tr>
+  <tr><td>AEAD seal+open, 1200 B frame (Linux container, same CPU)</td><td class="num">10.93 µs/op</td><td class="num">2</td><td>go1.26, WSL2 Linux kernel — ≈92k frames/s</td></tr>
+  <tr><td>Full stack, pipelined (Linux container)</td><td class="num">4.50 µs/pkt</td><td class="num">0</td><td>26.6 MB/s at 120 B (≈222k pkt/s); one-in-flight 41.6 µs/pkt</td></tr>
 </table>
+<p>The second environment matters: the same binary measures 2–3× faster pipelined under the Linux kernel than under the Windows host loopback — a reminder that “the tunnel's performance” is a property of the whole path (kernel, driver, hypervisor), which is why §7.2 reports container numbers separately rather than blending them.</p>
 <h3>7.2 Real tunnel in containers (Docker Desktop/WSL2, TLS carrier, real TUNs)</h3>
 <p>Server, client and a target behind the server's NAT ran as containers with <code>NET_ADMIN</code> + <code>/dev/net/tun</code>; no ports were published to the host. Results:</p>
 <table>
@@ -184,6 +204,8 @@ plaintext: [ tag:4 ][ type:1 ][ seq:4 ][ payload-len:2 ][ payload ][ padding… 
   <tr><td>Kill-switch: direct-egress ping (bridge gateway)</td><td class="num">100% loss</td><td>Fail-closed confirmed live; tunnel path unaffected</td></tr>
   <tr><td>DNS: <code>getent hosts example.com</code> via gateway resolver</td><td class="num">resolved</td><td>Gateway DNS proxy → upstream, through the tunnel</td></tr>
 </table>
+<figure><img src="assets/fig-perf.svg" alt="Throughput by environment, log scale" width="900"></figure>
+<p class="figcap">Figure 3 — Sustained packet/frame throughput by environment (log scale). Payload sizes differ per bar as labelled; the shaping-bound bar is the generated default (jitter ≤ 20 ms) measured over a real TUN pair in Docker.</p>
 <p>The honest summary is twofold: the protocol machinery (crypto + stack) sustains tens of thousands of packets per second on bare metal, while a containerised WSL2 path and deliberate shaping each take an order of magnitude — in that order. Any deployment should measure its own carrier on its own network; §4's shaping knobs exist precisely to make that trade-off explicit and tunable.</p>
 
 <h2 id="limitations"><span class="no">8</span> Limitations and future work</h2>
@@ -198,16 +220,36 @@ plaintext: [ tag:4 ][ type:1 ][ seq:4 ][ payload-len:2 ][ payload ][ padding… 
 <h2 id="conclusion"><span class="no">9</span> Conclusion</h2>
 <p>vibe-vpn demonstrates that a VPN protocol can be built as a bench: a reviewed-specification session layer that does not know what carries its bytes, a wire format with nothing to fingerprint in plaintext, and carriers and shaping policies that can be replaced and measured independently. The cryptographic core is standard and conservative (Noise XK, ChaCha20-Poly1305, scrypt); the novelty is organisational — enforce the layering in the import graph, state the invariants and the non-claims in the specification, and publish the measurements including the unflattering ones. Whether the result also survives a motivated active adversary on a real filtered network is, by design, the next experiment.</p>
 
+<h2 id="availability">Data and code availability</h2>
+<p>All code, specifications and measurements are in the public repository <a href="https://github.com/aa-blinov/vibe-vpn">github.com/aa-blinov/vibe-vpn</a> (MIT licence), archived as release <a href="https://github.com/aa-blinov/vibe-vpn/releases/tag/v0.2.0">v0.2.0</a> with source tarballs, binaries (.deb/.rpm/.tar.gz/.zip, SHA-256 verified by the installer at <code>https://aa-blinov.github.io/vibe-vpn/install</code>) and this document in HTML and PDF. Benchmarks reproduce with <code>go test -run=NONE -bench=. ./internal/framing/ ./internal/session/</code>; the container experiments of §7.2 reproduce with the shipped <code>Dockerfile.server</code>/<code>Dockerfile.client</code>, <code>--cap-add NET_ADMIN --device /dev/net/tun</code>, and the generated configurations from <code>vibe-vpn setup</code>/<code>enroll</code>. No human-subjects or network-trace data were collected; all traffic in the evaluation was generated by the authors on their own hardware.</p>
+
+<h2>Author contributions</h2>
+<p>A.B. conceived the transport-separation design, implemented the protocol, carriers and tooling, designed the evaluation, ran the measurements reported in §7, and wrote the specification, threat model and this document. There are no other contributors; errors are the author's.</p>
+
+<h2>Acknowledgements</h2>
+<p>This work stands on open foundations: the Noise Protocol Framework and its Go implementation [1][5], WireGuard's demonstration that a small cryptographic core is deployable [2], the uTLS project for browser-fingerprint research tooling [6], AmneziaWG for documenting the DPI-detection problem space so concretely [8], and the zapret/nfqws project whose desync techniques informed the client's optional DPI-desync integration. The author thanks the maintainers of Go's <code>x/crypto</code> and the Linux TUN/nftables ecosystems.</p>
+
+<h2>Competing interests and funding</h2>
+<p>The author declares no competing financial interests. No funding was received for this work; it was carried out independently with commodity hardware listed in §7.</p>
+
+<h2>Document history</h2>
+<table>
+  <tr><th style="width:14%">Version</th><th style="width:18%">Date</th><th>Changes</th></tr>
+  <tr><td>0.1</td><td>2026-08</td><td>Initial release (tags v0.1.0, v0.1.1): IPv4-only tunnel, Noise XK handshake, UDP/TLS/raw carriers, shaping policies, cookie rate limiting.</td></tr>
+  <tr><td>0.2</td><td>2026-12</td><td>Dual-stack tunnelling (assign v2, source checks per family); DNS forwarder on the tunnel gateway + client <code>setup_dns</code>; fail-closed Linux kill-switch; <code>enroll</code> client registration; padded 48-byte cookie challenges; black-hole first-frame handling; TLS <code>fake_root</code> decoy site; explicit transport selector semantics; generated /16 subnet with capacity clamping; this paper-style project page.</td></tr>
+</table>
+
 <h2 id="references"><span class="no">10</span> References</h2>
 <ol class="refs">
-  <li>T. Perrin, “The Noise Protocol Framework,” revision 34, 2018.</li>
-  <li>J. A. Donenfeld, “WireGuard: Fast, Modern, Secure VPN Tunnel,” 2017.</li>
-  <li>Y. Nir and A. Langley, “ChaCha20 and Poly1305 for IETF Protocols,” RFC 8439, 2018.</li>
-  <li>C. Percival and S. Josefsson, “The scrypt Password-Based Key Derivation Function,” RFC 7914, 2014.</li>
-  <li><span class="mono">github.com/flynn/noise</span> — Go implementation of the Noise Protocol Framework used for the handshake.</li>
-  <li><span class="mono">github.com/refraction-networking/utls</span> — uTLS library used for browser-shaped ClientHello fingerprints.</li>
-  <li>S. Kent and K. Seo, “IP Encapsulating Security Payload (ESP),” RFC 4303 (anti-replay window), 2005.</li>
-  <li>A. Blinov, “vibe-vpn protocol specification v0.2,” <code>docs/protocol.md</code>, and “Threat model,” <code>docs/THREAT_MODEL.md</code>, this repository, 2026.</li>
+  <li>T. Perrin, “The Noise Protocol Framework,” revision 34, noiseprotocol.org, 2018. <a href="https://noiseprotocol.org/noise.html">noiseprotocol.org/noise.html</a></li>
+  <li>J. A. Donenfeld, “WireGuard: Fast, Modern, Secure VPN Tunnel,” technical whitepaper, 2017. <a href="https://www.wireguard.com/papers/wireguard.pdf">wireguard.com/papers/wireguard.pdf</a></li>
+  <li>Y. Nir and A. Langley, “ChaCha20 and Poly1305 for IETF Protocols,” RFC 8439, IETF, June 2018. doi:10.17487/RFC8439</li>
+  <li>C. Percival and S. Josefsson, “The scrypt Password-Based Key Derivation Function,” RFC 7914, IETF, August 2014. doi:10.17487/RFC7914</li>
+  <li>flynn/noise — a Go implementation of the Noise Protocol Framework. <a href="https://github.com/flynn/noise">github.com/flynn/noise</a></li>
+  <li>uTLS (refraction-networking) — ClientHello fingerprint imitation for Go TLS clients. <a href="https://github.com/refraction-networking/utls">github.com/refraction-networking/utls</a></li>
+  <li>S. Kent and K. Seo, “IP Encapsulating Security Payload (ESP),” RFC 4303, IETF, December 2005 (anti-replay window, §3.3–3.4). doi:10.17487/RFC4303</li>
+  <li>AmneziaWG — a WireGuard fork adding junk packets, header protection/message padding and cookie-reply controls against DPI; Go implementation and protocol notes. <a href="https://github.com/amnezia-vpn/amneziawg-go">github.com/amnezia-vpn/amneziawg-go</a> (accessed 2026).</li>
+  <li>A. Blinov, “vibe-vpn protocol specification v0.2” (<code>docs/protocol.md</code>), “Threat model” (<code>docs/THREAT_MODEL.md</code>) and “Verification and audit status” (<code>docs/audit.md</code>), this repository, 2026.</li>
 </ol>
 
 <h2 id="citation"><span class="no">11</span> Citation and artifacts</h2>

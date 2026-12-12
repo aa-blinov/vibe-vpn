@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="330" viewBox="0 0 860 330" font-family="Georgia,serif" font-size="15" fill="#1a1a18">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#7a2e1f"/></marker>
+<marker id="arrg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#5c5c55"/></marker></defs>
+<text x="140" y="28" font-size="17" font-weight="bold">Client</text>
+<text x="660" y="28" font-size="17" font-weight="bold">Server</text>
+<line x1="140" y1="38" x2="140" y2="262" stroke="#b9b3a2" stroke-width="1.5"/>
+<line x1="700" y1="38" x2="700" y2="262" stroke="#b9b3a2" stroke-width="1.5"/>
+<line x1="142" y1="70" x2="692" y2="70" stroke="#7a2e1f" stroke-width="2" marker-end="url(#arr)"/>
+<text x="170" y="60">msg 1: e, es — payload = session tag (4 B), 52 B wire</text>
+<line x1="698" y1="110" x2="148" y2="110" stroke="#7a2e1f" stroke-width="2" marker-end="url(#arr)"/>
+<text x="170" y="100">msg 2: e, ee — payload empty, 48 B</text>
+<line x1="142" y1="150" x2="692" y2="150" stroke="#7a2e1f" stroke-width="2" marker-end="url(#arr)"/>
+<text x="170" y="140">msg 3: s, se — payload empty → Split() yields transport keys</text>
+<line x1="698" y1="190" x2="148" y2="190" stroke="#1f4d3a" stroke-width="2" marker-end="url(#arr)"/>
+<text x="170" y="180">assign (AEAD): IPv4 + IPv6 addresses, gateways</text>
+<line x1="142" y1="230" x2="692" y2="230" stroke="#1f4d3a" stroke-width="2" marker-end="url(#arr)"/>
+<text x="170" y="220">data / keepalive / rekey … (AEAD frames)</text>
+<rect x="150" y="262" width="540" height="52" fill="none" stroke="#5c5c55" stroke-dasharray="5,4"/>
+<text x="165" y="284" fill="#5c5c55" font-style="italic">rate-limited path: server replies 48-byte cookie challenge</text>
+<text x="165" y="304" fill="#5c5c55" font-style="italic">(cookie ‖ random filler), client resends msg 1 with cookie appended (84 B)</text>
+</svg>
