@@ -237,9 +237,16 @@ func parseRouteGet(out string) (via, dev string) {
 	return via, dev
 }
 
-// SetupServerNAT installs a masquerade rule so tunnel clients can reach the
-// internet through the server's outbound interface.
-func SetupServerNAT(subnet string, outIf string) error {
+// SetupServerNAT installs masquerade so tunnel clients can reach the
+// internet through the server's outbound interface, plus FORWARD
+// accepts for the tunnel interface. The accepts matter on hosts whose
+// default FORWARD policy is DROP (any Docker host: Docker installs
+// iptables-nft chains with a drop policy, and a masquerade rule alone
+// then blackholes client TCP while ICMP — accepted by Docker's own
+// rules — still appears to work). Rules are inserted at the head of
+// FORWARD so they win over Docker's chain jump. Idempotent: existing
+// copies of the same rules are deleted first.
+func SetupServerNAT(subnet, subnet6, outIf, tunIf string) error {
 	const table = "vibe"
 	// Drop the old chain to make the setup idempotent.
 	_ = exec.Command("nft", "delete", "table", "ip", table).Run()
@@ -257,5 +264,55 @@ table ip %s {
 	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("nft: %w", err)
 	}
+	if err := setupForwardAccepts(tunIf); err != nil {
+		return err
+	}
+	if subnet6 != "" {
+		if err := setupV6Masquerade(subnet6, outIf); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// setupForwardAccepts inserts tunnel forward accepts at the head of
+// the FORWARD chain for both address families, replacing any copies
+// left by a previous run.
+func setupForwardAccepts(tunIf string) error {
+	var firstErr error
+	for _, ipt := range []string{"iptables", "ip6tables"} {
+		deleteLike(ipt, nil, "-i", tunIf, "-j", "ACCEPT")
+		deleteLike(ipt, nil, "-o", tunIf, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT")
+		if err := run(ipt, "-I", "FORWARD", "1", "-i", tunIf, "-j", "ACCEPT"); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		if err := run(ipt, "-I", "FORWARD", "2", "-o", tunIf, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT"); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+func setupV6Masquerade(subnet6, outIf string) error {
+	spec := []string{"-s", subnet6, "-o", outIf, "-j", "MASQUERADE"}
+	deleteLike("ip6tables", []string{"-t", "nat"}, spec...)
+	args := append([]string{"ip6tables", "-t", "nat", "-I", "POSTROUTING", "1"}, spec...)
+	err := run(args...)
+	if err != nil {
+		return fmt.Errorf("ip6tables nat masquerade: %w", err)
+	}
+	return nil
+}
+
+// deleteLike repeatedly deletes identical rules (bounded) so inserts
+// stay idempotent across restarts.
+func deleteLike(ipt string, tableFlag []string, spec ...string) {
+	for i := 0; i < 4; i++ {
+		args := append([]string{ipt}, tableFlag...)
+		args = append(args, "-D")
+		args = append(args, spec...)
+		if err := run(args...); err != nil {
+			return
+		}
+	}
 }

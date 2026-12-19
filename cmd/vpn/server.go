@@ -125,7 +125,7 @@ func runServer(args []string) error {
 		}
 	}
 	if sc.NAT && !*noNAT {
-		if err := routing.SetupServerNAT(subnet.String(), sc.OutboundInterface); err != nil {
+		if err := routing.SetupServerNAT(subnet.String(), sc.Subnet6, sc.OutboundInterface, sc.Interface); err != nil {
 			logger.Printf("warning: NAT setup: %v (run the nftables commands manually, see README)", err)
 		} else {
 			logger.Printf("nftables masquerade installed for %s via %s", subnet, sc.OutboundInterface)

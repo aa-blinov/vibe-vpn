@@ -89,11 +89,18 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 		return run("netsh", "interface", "ip", "add", "route",
 			"prefix=0.0.0.0/0", "interface="+name, "nexthop="+gw.String(), "metric=5")
 	}
+	// Clear any stale failed neighbor entry for the gateway first:
+	// a route added on top of an Unreachable neighbor is stillborn.
+	deleteNeighbor(name, gw.String())
 	if err := addTunnelDefaultRoute(gw.String(), idx); err != nil {
 		return err
 	}
 	rememberTunnelRoute(gw.String(), idx)
 	return nil
+}
+
+func deleteNeighbor(ifaceName, addr string) {
+	_ = run("netsh", "interface", "ip", "delete", "neighbor", ifaceName, addr)
 }
 
 func addTunnelDefaultRoute(gw string, idx int) error {
@@ -142,22 +149,30 @@ func rememberTunnelRoute(gw string, idx int) {
 	}
 }
 
-// tunnelRouteMaintenance keeps the tunnel default route fresh. Windows
-// marks next-hop routes via Wintun interfaces Dead after roughly 90
-// seconds: its neighbor-reachability probes for the gateway are ARP
-// frames the L3 miniport drops, so no probe is ever answered (verified
-// with a tcpdump on the server: zero probe packets arrive) and the
-// route silently stops being selected, falling back to the physical
-// default. A permanent neighbor entry does not help either — the
-// adapter has no L2 address to store. Delete+re-add on a 20s tick
-// keeps the route perpetually younger than its death timer; the gap
-// between delete and add is milliseconds, and established flows keep
-// working across the replacement.
+// tunnelRouteMaintenance keeps the tunnel default route usable.
+// Windows marks next-hop routes via Wintun interfaces Dead once the
+// gateway neighbor is declared unreachable (observed 30-90s after
+// creation): its reachability probes are ARP frames the L3 miniport
+// drops, so no probe is ever answered (verified with a tcpdump on
+// the server: zero probe packets arrive) and the route silently
+// stops being selected, falling back to the physical default. A
+// permanent neighbor entry does not help either — the adapter has no
+// L2 address, so the entry stores an empty link-layer address and
+// probing continues. Deleting only the neighbor does not revive the
+// route (the route entry keeps its Dead state). What works, measured
+// live, is recreating the ROUTE entry alone every 20s: a fresh entry
+// is Alive immediately and stays so well past the tick, established
+// flows survive the identical delete+add (milliseconds), and
+// sustained 80+ Mbps downloads ran over it. Deleting the neighbor
+// entry in the cycle instead breaks TCP: every recreation forces
+// re-resolution, packets drop while the neighbor is Incomplete, and
+// connects time out while ICMP still passes. Do not add neighbor
+// deletion here.
 //
-// Note the on-link variant (no next hop) is NOT a fix: Windows then
-// resolves a neighbor per destination IP, every resolution fails the
-// same way, and TCP blackholes while the route looks Alive. Do not
-// "simplify" this back to on-link.
+// Note the on-link variant (no next hop) is NOT a fix either: Windows
+// then resolves a neighbor per destination IP, every resolution
+// fails the same way, and TCP blackholes while the route looks
+// Alive. Do not "simplify" this back to on-link.
 func tunnelRouteMaintenance() {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
@@ -210,7 +225,7 @@ func EnableIPForward() error { return nil }
 func EnableIPForward6() error { return nil }
 
 // SetupServerNAT is not supported on Windows (the server is Linux-only).
-func SetupServerNAT(subnet, outIf string) error {
+func SetupServerNAT(subnet, subnet6, outIf, tunIf string) error {
 	return nil
 }
 

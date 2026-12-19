@@ -70,6 +70,20 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   `name=`/`next_hop=` parameter names netsh rejects with its usage
   text, so the ULA address and default route were never configured.
   They now use `interface=`/`nexthop=`.
+- Windows client crashed with an access violation (0xc0000005 in
+  wintun.dll) on every graceful shutdown: `Close` called
+  `Session.End`/`Adapter.Close` while the TUN reader goroutine was
+  still inside `WintunReceivePacket`/the read-event wait. Under the
+  service this became exit code 1067 with SCM's "terminated
+  unexpectedly", so `sc stop` was immediately followed by the
+  restart-on-failure action and the service could not be stopped.
+  `wintunDevice` now serializes all session calls with `Close` and
+  slices the read wait (50 ms) so Close waits for an in-flight read;
+  `sc stop` now ends with exit code 0 and no restart.
+- Server NAT also installs FORWARD accept rules for the tunnel
+  interface (IPv4 and IPv6): on hosts whose FORWARD policy is DROP
+  (any Docker host) the masquerade rule alone dropped tunnel client
+  TCP while ICMP still passed.
 
 ## 0.1.0 — 2026
 
