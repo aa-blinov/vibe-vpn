@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=vibe-vpn
+Comment=Connect and monitor the vibe-vpn client tunnel
+Exec=vibe-vpn-ui
+Icon=vpn
+Terminal=false
+Categories=Network;Utility;

@@ -1,6 +1,9 @@
 # Build artifacts
 /bin/
 /dist/
+clients/windows/bin/
+clients/windows/obj/
+clients/linux/vibe-vpn-ui
 *.pcap
 *.test
 server.yaml

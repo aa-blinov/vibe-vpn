@@ -125,6 +125,11 @@ same session layer and the same three carriers.
   `vibe-vpn desync test` tries strategy presets against the configured
   server endpoint, and `vibe-vpn service install` runs the Windows
   client as a service instead of an elevated console.
+- **Has native desktop clients.** A WPF client for Windows
+  (`clients/windows`) and a GTK4 client for Linux (`clients/linux`)
+  pick a config, connect through the service, and poll the client's
+  ctl socket for live status; `vibe-vpn ssh` ensures the tunnel is up
+  and then execs the system OpenSSH client.
 
 ## How it works
 

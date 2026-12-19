@@ -29,7 +29,15 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   let the ClientHello through from the current network.
 - `vibe-vpn service install|uninstall|status` on Windows: runs the
   client as an auto-start LocalSystem service with restart-on-failure,
-  instead of a permanently open elevated console.
+  instead of a permanently open elevated console. The client registers
+  a real SCM service handler, so `sc stop` shuts it down gracefully
+  instead of hanging in STOP_PENDING until SCM force-kills it.
+- `vibe-vpn ssh`: ensures the tunnel from `-config` is up (starting the
+  client daemon when needed, waiting for its handshake), then execs
+  the system OpenSSH client with the given destination and arguments.
+- Native desktop clients: WPF for Windows (`clients/windows`) and GTK4
+  for Linux (`clients/linux`), both driving the same CLI verbs and ctl
+  socket. CI builds the GTK client and smoke-runs it under Xvfb.
 
 ### Fixed
 

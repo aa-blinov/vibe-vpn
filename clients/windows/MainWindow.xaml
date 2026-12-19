@@ -1,0 +1,56 @@
+<Window x:Class="VibeVpnUi.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="vibe-vpn" Width="560" Height="480"
+        MinWidth="480" MinHeight="380">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <TextBlock Grid.Row="0" Text="vibe-vpn client" FontSize="18" FontWeight="Bold" Margin="0,0,0,8" />
+
+        <DockPanel Grid.Row="1" Margin="0,0,0,6">
+            <Button x:Name="BrowseButton" Content="Browse..." Width="86" DockPanel.Dock="Right"
+                    Margin="6,0,0,0" Click="BrowseButton_Click" />
+            <TextBox x:Name="ConfigPathBox" VerticalContentAlignment="Center"
+                     TextChanged="ConfigPathBox_TextChanged" />
+        </DockPanel>
+
+        <StackPanel Grid.Row="2" Margin="0,0,0,6">
+            <TextBlock x:Name="ServerLabel" Text="server: —" />
+            <TextBlock x:Name="CtlLabel" Text="ctl: —" />
+        </StackPanel>
+
+        <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,0,0,6">
+            <Ellipse x:Name="StatusDot" Width="12" Height="12" Fill="Gray" VerticalAlignment="Center" Margin="0,0,8,0" />
+            <TextBlock x:Name="StatusText" Text="unknown" FontWeight="Bold" VerticalAlignment="Center" />
+            <TextBlock x:Name="ServiceText" Text="" Margin="16,0,0,0" VerticalAlignment="Center" />
+        </StackPanel>
+
+        <TextBlock x:Name="StatsText" Grid.Row="4" FontFamily="Consolas" TextWrapping="Wrap" Margin="0,0,0,8" />
+
+        <StackPanel Grid.Row="5" Orientation="Horizontal" Margin="0,0,0,8">
+            <Button x:Name="ConnectButton" Content="Connect" Width="110" Margin="0,0,8,0" Click="ConnectButton_Click" />
+            <Button x:Name="DisconnectButton" Content="Disconnect" Width="110" Margin="0,0,8,0" Click="DisconnectButton_Click" />
+            <Button x:Name="RefreshButton" Content="Refresh" Width="86" Margin="0,0,8,0" Click="RefreshButton_Click" />
+            <Button x:Name="UninstallButton" Content="Uninstall service" Width="132" Click="UninstallButton_Click" />
+        </StackPanel>
+
+        <DockPanel Grid.Row="6" Margin="0,0,0,8">
+            <Button x:Name="SshButton" Content="SSH" Width="86" DockPanel.Dock="Right"
+                    Margin="6,0,0,0" Click="SshButton_Click" />
+            <TextBox x:Name="SshTargetBox" Text="ubuntu@10.77.0.1" VerticalContentAlignment="Center" />
+        </DockPanel>
+
+        <TextBox x:Name="LogBox" Grid.Row="7" FontFamily="Consolas" FontSize="12"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Hidden"
+                 TextWrapping="Wrap" IsReadOnly="True" />
+    </Grid>
+</Window>

@@ -26,6 +26,18 @@ jobs:
       - name: coverage
         run: go test -count=1 -cover ./internal/...
 
+  linux-ui:
+    name: linux ui build + smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: install GTK4
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-4-dev xvfb dbus
+      - name: build
+        run: make -C clients/linux
+      - name: smoke run (stays alive under Xvfb)
+        run: timeout 6 dbus-run-session -- xvfb-run -a ./clients/linux/vibe-vpn-ui; test $? -eq 124
+
   analyze:
     name: static analysis + vuln check
     runs-on: ubuntu-latest
