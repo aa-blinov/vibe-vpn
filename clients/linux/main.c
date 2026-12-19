@@ -9,7 +9,7 @@
  * for status, and can open an ssh session through `vibe-vpn ssh` in a
  * terminal window.
  */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE
 
 #include <gtk/gtk.h>
 #include <spawn.h>
@@ -17,6 +17,7 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -87,7 +88,7 @@ static void load_config_labels(App *app)
     free(app->ctl_path);
     app->ctl_path = NULL;
     free(app->config_path);
-    app->config_path = g_strdup(gtk_entry_get_text(GTK_ENTRY(app->config_entry)));
+    app->config_path = g_strdup(gtk_editable_get_text(GTK_EDITABLE(app->config_entry)));
 
     const char *server = "—";
     char *server_buf = NULL, *ctl_buf = NULL;
@@ -377,7 +378,7 @@ static void on_ssh(GtkButton *btn, gpointer data)
 {
     (void)btn;
     App *app = data;
-    const char *target = gtk_entry_get_text(GTK_ENTRY(app->ssh_entry));
+    const char *target = gtk_editable_get_text(GTK_EDITABLE(app->ssh_entry));
     if (!target[0] || target[0] == '-' || strpbrk(target, " \t\r\n")) {
         log_msg(app, "invalid ssh target: %s", target);
         return;
@@ -419,7 +420,7 @@ static void browse_response(GtkNativeDialog *d, int response, gpointer data)
         GFile *f = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(d));
         if (f) {
             char *path = g_file_get_path(f);
-            gtk_entry_set_text(GTK_ENTRY(app->config_entry), path);
+            gtk_editable_set_text(GTK_EDITABLE(app->config_entry), path);
             g_free(path);
             g_object_unref(f);
         }
@@ -502,7 +503,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
 
     GtkWidget *cfg_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     app->config_entry = gtk_entry_new();
-    gtk_entry_set_text(GTK_ENTRY(app->config_entry), default_config_path());
+    gtk_editable_set_text(GTK_EDITABLE(app->config_entry), default_config_path());
     gtk_entry_set_placeholder_text(GTK_ENTRY(app->config_entry), "client.yaml");
     gtk_widget_set_hexpand(app->config_entry, TRUE);
     g_signal_connect_swapped(app->config_entry, "changed",
@@ -550,7 +551,7 @@ static void activate(GtkApplication *gtkapp, gpointer data)
 
     GtkWidget *ssh_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
     app->ssh_entry = gtk_entry_new();
-    gtk_entry_set_text(GTK_ENTRY(app->ssh_entry), "ubuntu@10.77.0.1");
+    gtk_editable_set_text(GTK_EDITABLE(app->ssh_entry), "ubuntu@10.77.0.1");
     gtk_widget_set_hexpand(app->ssh_entry, TRUE);
     GtkWidget *ssh_btn = gtk_button_new_with_label("SSH");
     g_signal_connect(ssh_btn, "clicked", G_CALLBACK(on_ssh), app);
