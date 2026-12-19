@@ -168,9 +168,14 @@ func (t *Client) RemoteAddr() string { return t.remote.String() }
 
 // endpoint is a single peer's receive queue on the shared server socket.
 type endpoint struct {
-	remote netip.AddrPort
-	ch     chan []byte
-	done   chan struct{}
+	remote   netip.AddrPort
+	ch       chan []byte
+	done     chan struct{}
+	doneOnce sync.Once
+}
+
+func (ep *endpoint) closeDone() {
+	ep.doneOnce.Do(func() { close(ep.done) })
 }
 
 // Server is a single UDP socket serving many clients. A background loop reads
@@ -179,17 +184,33 @@ type Server struct {
 	conn *net.UDPConn
 	addr *net.UDPAddr
 
-	// mu guards eps, closed and onNewPeer.
+	// mu guards eps, closed, onFirst and onNewPeer.
 	mu  sync.Mutex
 	eps map[peerKey]*endpoint
 
-	// onNewPeer is invoked (from the read loop) the first time a datagram is
-	// seen from a given address. It hands the caller a Transport bound to that
-	// peer; the caller is expected to keep reading from it. If the callback
-	// returns false the peer is ignored.
+	// onFirst is invoked (from the read loop) for the first datagram from an
+	// unknown address, before an endpoint or session is allocated. It may send
+	// a stateless reply through reply; returning false drops the datagram and
+	// leaves no state behind.
+	onFirst func(remote netip.AddrPort, data []byte, reply func([]byte) error) bool
+
+	// onNewPeer is invoked (from the read loop) after a first datagram is
+	// admitted. It hands the caller a Transport bound to that peer; the caller
+	// is expected to keep reading from it. If the callback returns false the
+	// peer is ignored.
 	onNewPeer func(remote netip.AddrPort, t transport.Transport) bool
 
 	closed bool
+}
+
+// SetOnFirstDatagram installs the stateless admission hook used for the first
+// datagram from an unknown remote address. reply writes directly to the remote
+// without creating an endpoint. Returning false means the datagram was handled
+// or dropped and must not allocate session state.
+func (s *Server) SetOnFirstDatagram(fn func(remote netip.AddrPort, data []byte, reply func([]byte) error) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onFirst = fn
 }
 
 // SetOnNewPeer installs the callback used to admit new peers. It must be
@@ -232,31 +253,47 @@ func (s *Server) readLoop() {
 	}
 }
 
-// dispatch routes one datagram to its endpoint or a new session.
+// dispatch routes one datagram to its endpoint or a new session. For an
+// unknown remote the stateless onFirst hook runs before any endpoint or
+// session allocation; only an admitted datagram creates state.
 func (s *Server) dispatch(remote netip.AddrPort, buf []byte) {
 	key := makePeerKey(remote)
 	s.mu.Lock()
 	ep, known := s.eps[key]
-	if !known && !s.closed {
-		ep = &endpoint{remote: remote, ch: make(chan []byte, 512), done: make(chan struct{})}
-		s.eps[key] = ep
-	}
+	closed := s.closed
+	firstFn := s.onFirst
 	s.mu.Unlock()
 	if !known {
-		if s.closed {
+		if closed {
 			bufPool.put(buf)
 			return
 		}
-		t := &endpointTransport{srv: s, remote: remote, ep: ep}
+		if firstFn != nil {
+			reply := func(b []byte) error { return s.SendTo(remote, b) }
+			if !firstFn(remote, buf, reply) {
+				bufPool.put(buf)
+				return
+			}
+		}
+		ep = &endpoint{remote: remote, ch: make(chan []byte, 512), done: make(chan struct{})}
 		s.mu.Lock()
-		fn := s.onNewPeer
+		if s.closed {
+			s.mu.Unlock()
+			bufPool.put(buf)
+			return
+		}
+		s.eps[key] = ep
+		onNew := s.onNewPeer
 		s.mu.Unlock()
-		if fn == nil || !fn(remote, t) {
+		t := &endpointTransport{srv: s, remote: remote, ep: ep}
+		if onNew == nil || !onNew(remote, t) {
 			// Rejected: drop and remove.
 			s.mu.Lock()
-			delete(s.eps, key)
+			if s.eps[key] == ep {
+				delete(s.eps, key)
+			}
 			s.mu.Unlock()
-			close(ep.done)
+			ep.closeDone()
 			bufPool.put(buf)
 			return
 		}
@@ -291,7 +328,7 @@ func (s *Server) Close() error {
 	s.eps = make(map[peerKey]*endpoint)
 	s.mu.Unlock()
 	for _, ep := range eps {
-		close(ep.done)
+		ep.closeDone()
 	}
 	return s.conn.Close()
 }
@@ -335,11 +372,7 @@ func (t *endpointTransport) Close() error {
 		delete(s.eps, makePeerKey(t.remote))
 	}
 	s.mu.Unlock()
-	select {
-	case <-t.ep.done:
-	default:
-		close(t.ep.done)
-	}
+	t.ep.closeDone()
 	return nil
 }
 

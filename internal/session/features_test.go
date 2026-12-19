@@ -315,6 +315,103 @@ func TestPendingHandshakesBoundedAndSeparateFromSessions(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- stateless cookie
+
+func TestFirstDatagramCookieGateIsStateless(t *testing.T) {
+	mgr, err := NewManager(ServerConfig{
+		Subnet:           testSubnet(t),
+		MTU:              1280,
+		Keepalive:        time.Second,
+		SessionTimeout:   5 * time.Second,
+		HandshakeTimeout: 2 * time.Second,
+		Log:              discardLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ip := net.ParseIP("203.0.113.7")
+	var replies [][]byte
+	reply := func(b []byte) error {
+		replies = append(replies, append([]byte(nil), b...))
+		return nil
+	}
+	checkNoState := func(step string) {
+		t.Helper()
+		if mgr.Pending() != 0 || mgr.Active() != 0 || mgr.Stats().Sessions.Load() != 0 || mgr.Stats().Handshakes.Load() != 0 {
+			t.Fatalf("%s allocated state: pending=%d active=%d", step, mgr.Pending(), mgr.Active())
+		}
+		mgr.mu.Lock()
+		byIP := len(mgr.pendingByIP)
+		mgr.mu.Unlock()
+		if byIP != 0 {
+			t.Fatalf("%s left %d pendingByIP entries", step, byIP)
+		}
+	}
+
+	// Malformed first datagrams are dropped silently without state.
+	if mgr.AdmitFirstDatagram(ip, []byte("not-a-handshake"), reply) {
+		t.Fatal("malformed first datagram admitted")
+	}
+	if mgr.AdmitFirstDatagram(ip, make([]byte, 200), reply) {
+		t.Fatal("oversized unknown first datagram admitted")
+	}
+	if len(replies) != 0 {
+		t.Fatalf("malformed datagrams drew %d replies", len(replies))
+	}
+	checkNoState("malformed datagram")
+
+	// A cookie-less handshake1 gets a padded challenge before any state is
+	// allocated (the 52 bytes need not be a valid Noise message for this).
+	hs1 := make([]byte, handshake1Len)
+	if mgr.AdmitFirstDatagram(ip, hs1, reply) {
+		t.Fatal("cookie-less handshake1 admitted")
+	}
+	if len(replies) != 1 || len(replies[0]) != protocol.CookieChallengeLen {
+		t.Fatalf("challenge replies = %d (len %d), want 1 x %d", len(replies), len(replies[0]), protocol.CookieChallengeLen)
+	}
+	cookie := append([]byte(nil), replies[0][:protocol.CookieLen]...)
+	if !mgr.validCookie(ip, cookie) {
+		t.Fatal("challenge does not carry a valid cookie")
+	}
+	checkNoState("cookie-less handshake1")
+
+	// A wrong cookie is rejected with a fresh challenge, still no state.
+	bad := append(append([]byte(nil), hs1...), make([]byte, protocol.CookieLen)...)
+	if mgr.AdmitFirstDatagram(ip, bad, reply) {
+		t.Fatal("handshake1 with wrong cookie admitted")
+	}
+	if len(replies) != 2 {
+		t.Fatalf("wrong cookie replies = %d, want 2", len(replies))
+	}
+	checkNoState("wrong cookie")
+
+	// A valid cookie is admitted; admission itself still allocates nothing
+	// (HandleTransport allocates the pending slot afterwards).
+	good := append(append([]byte(nil), hs1...), cookie...)
+	if !mgr.AdmitFirstDatagram(ip, good, reply) {
+		t.Fatal("handshake1 with valid cookie rejected")
+	}
+	if len(replies) != 2 {
+		t.Fatalf("valid cookie got an extra challenge: replies=%d", len(replies))
+	}
+	checkNoState("valid cookie admission")
+
+	// The cookie is bound to the source IP.
+	other := net.ParseIP("203.0.113.8")
+	if mgr.AdmitFirstDatagram(other, good, reply) {
+		t.Fatal("cookie valid for another IP")
+	}
+	if len(replies) != 3 {
+		t.Fatal("wrong-IP cookie did not get a challenge")
+	}
+	checkNoState("wrong-IP cookie")
+
+	if mgr.AdmitFirstDatagram(nil, good, reply) {
+		t.Fatal("datagram without an IP admitted")
+	}
+	checkNoState("nil IP")
+}
+
 // ---------------------------------------------------------------- migration
 
 func TestMigrationPreservesSession(t *testing.T) {
@@ -406,6 +503,9 @@ func TestMigrationAcrossTransports(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	us.SetOnFirstDatagram(func(remote netip.AddrPort, data []byte, reply func([]byte) error) bool {
+		return mgr.AdmitFirstDatagram(net.ParseIP(remote.Addr().String()), data, reply)
+	})
 	us.SetOnNewPeer(func(_ netip.AddrPort, tr transport.Transport) bool { return mgr.HandleTransport(tr) })
 
 	rs, err := rawtcp.Listen("127.0.0.1:0")

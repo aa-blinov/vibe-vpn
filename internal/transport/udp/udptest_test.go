@@ -2,6 +2,7 @@ package udp
 
 import (
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,4 +52,115 @@ func TestLoopbackRoundtrip(t *testing.T) {
 	t.Log("client got", string(rb))
 	c.Close()
 	srv.Close()
+}
+
+// TestFirstDatagramRejectedIsStateless verifies the admission hook runs before
+// any endpoint exists, can reply directly (cookie challenge) and leaves no
+// map entry or peer callback when it rejects the datagram.
+func TestFirstDatagramRejectedIsStateless(t *testing.T) {
+	srv, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	var newPeerCalls atomic.Int32
+	echoed := make(chan string, 1)
+	srv.SetOnFirstDatagram(func(_ netip.AddrPort, data []byte, reply func([]byte) error) bool {
+		if string(data) == "challenge-me" || string(data) == "challenge-me-again" {
+			if err := reply([]byte("cookie-challenge")); err != nil {
+				t.Errorf("reply: %v", err)
+			}
+			return false
+		}
+		return true
+	})
+	srv.SetOnNewPeer(func(_ netip.AddrPort, tr transport.Transport) bool {
+		newPeerCalls.Add(1)
+		go func() {
+			b, err := tr.Receive()
+			if err != nil {
+				echoed <- "err: " + err.Error()
+				return
+			}
+			_ = tr.Send([]byte("pong:" + string(b)))
+			echoed <- "recv:" + string(b)
+		}()
+		return true
+	})
+
+	c, err := Dial(srv.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	checkClean := func(step string) {
+		t.Helper()
+		srv.mu.Lock()
+		eps := len(srv.eps)
+		srv.mu.Unlock()
+		if eps != 0 {
+			t.Fatalf("%s: server kept %d endpoint(s)", step, eps)
+		}
+		if n := newPeerCalls.Load(); n != 0 {
+			t.Fatalf("%s: onNewPeer called %d time(s)", step, n)
+		}
+	}
+
+	// First rejected datagram: challenge arrives, no state is allocated.
+	if err := c.Send([]byte("challenge-me")); err != nil {
+		t.Fatal(err)
+	}
+	rb, err := c.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rb) != "cookie-challenge" {
+		t.Fatalf("reply = %q, want cookie-challenge", rb)
+	}
+	checkClean("first rejection")
+
+	// Same address again: still unknown, so the hook runs again and no state
+	// exists between datagrams.
+	if err := c.Send([]byte("challenge-me-again")); err != nil {
+		t.Fatal(err)
+	}
+	rb, err = c.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rb) != "cookie-challenge" {
+		t.Fatalf("second reply = %q, want cookie-challenge", rb)
+	}
+	checkClean("second rejection")
+
+	// An admitted datagram finally creates the endpoint and reaches the peer.
+	if err := c.Send([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-echoed:
+		if got != "recv:hello" {
+			t.Fatalf("server callback got %q", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("admitted datagram never reached onNewPeer")
+	}
+	rb, err = c.Receive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rb) != "pong:hello" {
+		t.Fatalf("echo = %q, want pong:hello", rb)
+	}
+	if n := newPeerCalls.Load(); n != 1 {
+		t.Fatalf("onNewPeer calls = %d, want 1", n)
+	}
+	srv.mu.Lock()
+	eps := len(srv.eps)
+	srv.mu.Unlock()
+	if eps != 1 {
+		t.Fatalf("server endpoints = %d, want 1", eps)
+	}
 }

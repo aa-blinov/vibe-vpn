@@ -153,14 +153,24 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   the config file and calls `SetPeers` with the new allowlist. The
   listeners, the subnet, the shaping policy and the limits are taken from
   the config as it was at start.
-- **The UDP server admits a peer on its first datagram, into the pending
-  pool.** Pending handshakes are bounded (`max_pending_handshakes`, default
-  2048, 64 per source IP) and reaped on the handshake timeout. They do NOT
-  consume `MaxSessions` slots or pool addresses: `HandleTransport` only
-  increments `pending`; `adopt` is called after handshake3 (Noise auth +
-  allowlist), allocates the sid/pool address, enforces `MaxSessions` and
-  inserts into `byID`. `remove` reclaims the pending count for every
-  session, authenticated or not.
+- **The UDP server gates the first datagram from an unknown address
+  statelessly before allocating anything.** `udp.Server.SetOnFirstDatagram`
+  calls `Manager.AdmitFirstDatagram`, which classifies without an endpoint,
+  pending slot or goroutine: an authenticated `MsgMigrate` frame under an
+  existing session key is admitted; a 52-byte `handshake1` or an 84-byte one
+  with an invalid cookie gets the 48-byte challenge via `reply` and is
+  dropped; a valid cookie (source IP + current/previous hour window) is
+  admitted to `HandleTransport`; everything else drops silently. Only then
+  does `udp.Server` create the endpoint and call `onNewPeer`. Pending
+  handshakes are still bounded (`max_pending_handshakes`, default 2048, 64
+  per source IP) and reaped on timeout; they never consume `MaxSessions`
+  slots or pool addresses: `adopt` runs after handshake3 (Noise auth +
+  allowlist) and inserts into `byID`. `remove` reclaims the pending count for
+  every session, authenticated or not. Stream transports keep the
+  per-connection pending path and the 20-per-10s stream cookie request.
+  Tests: `TestFirstDatagramCookieGateIsStateless`,
+  `TestFirstDatagramRejectedIsStateless`, and the UDP session tests all run
+  through the gate.
 - **The metrics address must be a loopback IP.** `config.validateMetrics`
   rejects anything else at load time. The endpoint has no authentication
   and counts byte volumes, so it belongs on loopback or on a private

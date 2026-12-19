@@ -183,8 +183,11 @@ Per-asset, with the adversary that defeats the mitigation called out.
 
 - Threats: handshake flood (AD3), bandwidth exhaustion (AD3, AD2).
 - Mitigations:
-  - Per-IP handshake rate limit.
-  - HMAC-bound handshake cookie issued before the expensive Noise DH.
+  - Stateless UDP cookie gate before any endpoint or pending session exists:
+    cookie-less/invalid handshake1 receives a 48-byte challenge and allocates
+    nothing; malformed first datagrams are dropped without state.
+  - Per-IP handshake rate limit and HMAC-bound handshake cookie on stream
+    transports, checked before the expensive Noise DH.
   - Drop on malformed pre-handshake traffic.
 - Residual: explicit. The README states *"no DDoS defence beyond dropping
   malformed pre-handshake traffic"*. A determined AD3 can still saturate

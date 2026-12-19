@@ -140,8 +140,11 @@ Confirmed by the code:
   delay before each send, and encrypted cover frames while the sender is
   idle.
 - An anti-DoS handshake cookie bound to the client address and an hour
-  window, checked before the expensive key agreement, plus a per-address
-  rate limit of 20 handshakes per 10 seconds.
+  window, checked before the expensive key agreement. The UDP listener
+  applies it statelessly to the first datagram from an unknown address: no
+  valid cookie (and no authenticated migration frame) means a 48-byte
+  challenge and no endpoint, pending slot or session; stream transports also
+  ask after 20 handshakes per 10 seconds.
 - Private keys that can be stored encrypted, with scrypt and
   ChaCha20-Poly1305, and a passphrase taken from the environment or from a
   terminal prompt without echo.
@@ -169,8 +172,10 @@ Deliberately not true, and worth knowing before a change:
   the TLS port can serve an operator-provided static site (`tls.fake_root`)
   to browsers and probes. A determined active analyst can still fingerprint
   the server; see `docs/THREAT_MODEL.md`.
-- There is no DDoS defence beyond the cookie and the drop of malformed
-  pre-handshake traffic.
+- There is no DDoS defence beyond the stateless UDP cookie gate, the cookie
+  on stream transports and the drop of malformed pre-handshake traffic; a
+  determined flood can still consume bandwidth, the bounded pending pool for
+  stream transports, or one AEAD probe per active session.
 - The kill-switch is Linux-only. On Windows it reports unsupported (a
   correct implementation needs a WFP filter); the client logs and continues
   without leak protection there.

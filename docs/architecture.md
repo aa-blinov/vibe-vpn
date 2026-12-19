@@ -127,10 +127,14 @@ in `handshake1` as well.
 ### The length of the first handshake message is the cookie discriminator
 
 `handshake1` accepts 52 bytes, or 84 with a 32-byte cookie appended, and
-closes the session for anything else. More than 20 handshakes from one
-address inside 10 seconds makes the server ask for the cookie, and the
-client appends it to message 1 and resends. The cost is that a legitimate
-client behind a busy NAT has to answer a second round trip.
+closes the session for anything else. The UDP listener gates the first
+datagram from an unknown address before allocating anything: 52 bytes gets a
+48-byte cookie challenge, 84 bytes is admitted only with a valid cookie for
+the source IP and current/previous window, and anything else (except an
+authenticated migration frame) is dropped. Stream transports keep the
+per-connection handshake and ask for the cookie after 20 handshakes from one
+address inside 10 seconds. The cost is that a legitimate client answers a
+cookie challenge with a second round trip.
 
 ### The transport selector selects exactly one carrier when set
 

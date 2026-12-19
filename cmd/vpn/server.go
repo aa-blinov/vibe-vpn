@@ -270,6 +270,9 @@ func runServer(args []string) error {
 			return err
 		}
 		listeners = append(listeners, us)
+		us.SetOnFirstDatagram(func(remote netip.AddrPort, data []byte, reply func([]byte) error) bool {
+			return mgr.AdmitFirstDatagram(net.ParseIP(remote.Addr().String()), data, reply)
+		})
 		us.SetOnNewPeer(func(_ netip.AddrPort, t transport.Transport) bool {
 			return onConn(t)
 		})

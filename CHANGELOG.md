@@ -62,6 +62,12 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   `max_pending_handshakes` (default 2048, 64 per source IP), never consume
   `max_sessions` slots or addresses, and are promoted only after Noise
   authentication in `handshake3`.
+- Stateless UDP cookie gate: the first datagram from an unknown address is
+  classified before an endpoint or pending session exists. Cookie-less or
+  invalid-cookie handshake1 gets a 48-byte challenge and allocates nothing;
+  malformed datagrams are dropped without state; only a valid cookie (bound
+  to source IP and hour window) or an authenticated migration frame enters
+  the pending pool.
 - Transport failover rotation: if a carrier connects but its session
   handshake fails, the next reconnect tries the following carrier; a
   completed handshake restores the primary order.

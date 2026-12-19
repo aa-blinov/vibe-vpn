@@ -98,6 +98,10 @@ const (
 	handshakeRateLimit  = 20
 	handshakeRateWindow = 10 * time.Second
 	cookieWindowSeconds = 3600
+	// Handshake message 1 is 52 bytes on the wire; a client under the
+	// stateless cookie gate appends a 32-byte cookie (84 bytes).
+	handshake1Len       = 52
+	handshake1CookieLen = handshake1Len + protocol.CookieLen
 )
 
 type rateBucket struct {
@@ -208,6 +212,47 @@ func (m *Manager) validCookie(ip, cookie []byte) bool {
 		return true
 	}
 	return crypto.CheckCookie(m.cookieSecret[:], ip, cookie, win-1)
+}
+
+// AdmitFirstDatagram is the stateless admission gate for the first datagram
+// from an unknown remote address (the UDP listener runs it before allocating
+// an endpoint or pending session).
+//
+//   - A frame authenticated as MsgMigrate under an existing session key is
+//     admitted; the target session re-checks it through its replay window.
+//   - A handshake1 without a cookie, or with an invalid/expired cookie, gets
+//     a cookie challenge via reply and is dropped.
+//   - A handshake1 carrying a valid cookie is admitted to the pending pool.
+//   - Anything else is dropped silently.
+//
+// It allocates no pending slot, session, goroutine or endpoint; only a
+// challenge reply is written for handshake-shaped datagrams.
+func (m *Manager) AdmitFirstDatagram(ip net.IP, data []byte, reply func([]byte) error) bool {
+	if len(data) > 0 && m.findMigrationTarget(data) != nil {
+		return true
+	}
+	if ip == nil {
+		return false
+	}
+	switch len(data) {
+	case handshake1CookieLen:
+		cookie := data[len(data)-protocol.CookieLen:]
+		if m.validCookie(ip, cookie) {
+			return true
+		}
+		if reply != nil {
+			_ = reply(m.cookieChallenge(ip))
+		}
+		return false
+	case handshake1Len:
+		if reply != nil {
+			_ = reply(m.cookieChallenge(ip))
+		}
+		return false
+	default:
+		// Drop malformed or unknown first datagrams without state.
+		return false
+	}
 }
 
 func gateway(n *net.IPNet) net.IP {
@@ -950,19 +995,15 @@ func (s *serverSession) handshake1(data []byte) error {
 		return nil
 	}
 	// Anti-DoS: XK message 1 is always 52 bytes (32-byte ephemeral + AEAD tag
-	// over the 4-byte session tag payload). A client under rate limiting
+	// over the 4-byte session tag payload). A client under the cookie gate
 	// appends a 32-byte cookie, making the frame 84 bytes. The cookie is
 	// verified BEFORE the expensive Noise DH.
-	const (
-		hs1Len       = 52
-		hs1CookieLen = 52 + protocol.CookieLen
-	)
 	cookie := []byte(nil)
 	switch len(data) {
-	case hs1CookieLen:
+	case handshake1CookieLen:
 		cookie = data[len(data)-protocol.CookieLen:]
 		data = data[:len(data)-protocol.CookieLen]
-	case hs1Len:
+	case handshake1Len:
 	default:
 		// Black-hole behaviour: a malformed first frame is silently dropped
 		// and the session waits for the handshake timeout, instead of

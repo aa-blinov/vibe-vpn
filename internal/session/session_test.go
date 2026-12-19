@@ -123,6 +123,9 @@ func startServer(t testing.TB, kp *crypto.Keypair, sub *net.IPNet, mtu int, peer
 	if err != nil {
 		t.Fatal(err)
 	}
+	us.SetOnFirstDatagram(func(remote netip.AddrPort, data []byte, reply func([]byte) error) bool {
+		return mgr.AdmitFirstDatagram(net.ParseIP(remote.Addr().String()), data, reply)
+	})
 	us.SetOnNewPeer(func(_ netip.AddrPort, tr transport.Transport) bool {
 		return mgr.HandleTransport(tr)
 	})

@@ -6,11 +6,11 @@ vibe-vpn precisely enough that a reviewer can check the implementation
 states the security properties the protocol claims, the invariants it relies
 on, and the points that deserve scrutiny.
 
-Version: 0.4 (as implemented; assign frame v2 adds IPv6 addressing, v1
+Version: 0.5 (as implemented; assign frame v2 adds IPv6 addressing, v1
 IPv4-only assignments are still accepted by clients; adds capability
 negotiation, batched data frames, confirmed rekey with overlapping key
-epochs, and authenticated transport migration). Review status: pending
-external review.
+epochs, authenticated transport migration and the stateless cookie gate for
+the first UDP datagram). Review status: pending external review.
 
 ## 1. Notation and scope
 
@@ -49,9 +49,27 @@ additional framing:
 
 The session tag is 4 random bytes chosen by the client. It is encrypted inside
 message 1 (XK encrypts all payloads), which is therefore 52 bytes on the wire
-(32-byte ephemeral + AEAD tag over the 4-byte payload). Under handshake flood
-the server replies with a 32-byte cookie instead of message 2; the client
-appends it to message 1 (84 bytes) and resends.
+(32-byte ephemeral + AEAD tag over the 4-byte payload). The client appends a
+32-byte cookie to message 1 (84 bytes) when the server asks for one; the
+cookie is an HMAC over the source IP and the current or previous hour window.
+
+**Stateless UDP gate.** The UDP listener runs a stateless admission check on
+the first datagram from an unknown address before creating an endpoint,
+pending slot or goroutine. A datagram that does not authenticate as a
+`migrate` frame for an existing session must be either:
+
+- a 52-byte handshake1 without a cookie: the server replies with the 48-byte
+  cookie challenge (32-byte cookie + random filler, the same length as message
+  2) and allocates nothing; or
+- an 84-byte handshake1 whose 32-byte cookie verifies for the source IP and
+  current/previous window: the datagram is admitted to the pending pool.
+
+Malformed or unknown first datagrams are dropped silently without state. The
+client answers a challenge by appending the cookie to message 1 and resending
+it. Stream transports (TLS and raw TCP) already have a connection and keep
+the pending pool; they demand a cookie after 20 handshakes from one address
+inside 10 seconds, and accept either the 48-byte or the legacy 32-byte
+challenge.
 
 ### 3.2 Session frames
 
@@ -267,15 +285,20 @@ The protocol does **not** claim:
   classification but is not a cryptographic property. Any fixed protocol can
   be fingerprinted by a determined active adversary.
 - **Availability** beyond bounded effort: the handshake cookie (a 32-byte
-  token bound to the client address and an hour window, demanded after 20
-  handshakes from one address in 10 seconds and appended to message 1, which
-  grows it from 52 to 84 bytes) raises the cost of spoofed-source floods.
-  Unauthenticated handshakes are bounded separately from real sessions: they
-  consume only a pending slot (default `max_pending_handshakes` 2048, at most
-  64 per source address), never a `MaxSessions` slot or a tunnel address, and
-  are reclaimed on timeout. A flood can still exhaust the pending pool for the
-  handshake timeout, which is bounded effort rather than full statelessness
-  for the very first datagram.
+  token bound to the client address and an hour window, appended to message 1
+  which grows it from 52 to 84 bytes) raises the cost of spoofed-source
+  floods. The first UDP datagram is checked statelessly: without a matching
+  migration frame or a valid cookie the server answers with a 48-byte
+  challenge (smaller than the 52-byte request) and keeps no endpoint, pending
+  slot or session. Only a cookie-valid handshake1 or an authenticated
+  migration frame allocates pending state (default
+  `max_pending_handshakes` 2048, at most 64 per source address), which never
+  consumes a `MaxSessions` slot or tunnel address and is reclaimed on
+  timeout. Stream transports (TLS/raw TCP) still allocate a pending slot per
+  connection and apply the cookie after 20 handshakes per 10 seconds; a
+  flood can exhaust that bounded pending pool for the handshake timeout. The
+  migration probe costs one AEAD trial per active session for an unknown
+  first datagram, which is CPU rather than state allocation.
 - **Key-at-rest protection** unless `keygen -encrypt` is used (scrypt +
   ChaCha20-Poly1305).
 
@@ -298,6 +321,12 @@ The protocol does **not** claim:
 - `data-batch` validation: rejected on truncated entries, trailing bytes,
   zero-length packets and entry counts above 64; every contained packet is
   subject to the same source-address and MTU checks as `data`.
+- Stateless UDP cookie gate: verify a spoofed-source flood of 52-byte
+  handshake1 datagrams allocates no endpoints, pending slots or sessions and
+  only writes 48-byte challenges; verify a valid cookie is bound to the source
+  IP and window, a replayed `migrate` frame is still rejected by the target's
+  replay window, and the per-session migration probe cost under flood is
+  acceptable.
 - Transport migration (IV6): verify a replayed `migrate` frame cannot move a
   session, that a failed ack leaves the old carrier usable, and that the
   session key/replay state is identical before and after the carrier swap.

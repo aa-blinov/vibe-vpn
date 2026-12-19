@@ -50,6 +50,9 @@ func startServer6(t testing.TB, kp *crypto.Keypair) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
+	us.SetOnFirstDatagram(func(remote netip.AddrPort, data []byte, reply func([]byte) error) bool {
+		return mgr.AdmitFirstDatagram(net.ParseIP(remote.Addr().String()), data, reply)
+	})
 	us.SetOnNewPeer(func(_ netip.AddrPort, tr transport.Transport) bool {
 		return mgr.HandleTransport(tr)
 	})
