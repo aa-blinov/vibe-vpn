@@ -681,7 +681,7 @@ func (c *Client) flushDataBatch(pkts [][]byte) {
 		}
 		return
 	}
-	if byte(c.peerCaps.Load())&protocol.CapBatching != 0 {
+	if c.peerCaps.Load()&uint32(protocol.CapBatching) != 0 {
 		if payload, err := encodeBatch(pkts); err == nil && c.encryptSend(protocol.MsgDataBatch, payload) {
 			c.stats.BatchesSent.Add(1)
 			return

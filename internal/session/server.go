@@ -1032,7 +1032,7 @@ func (s *serverSession) flushDataBatch(pkts [][]byte) {
 		s.encryptSend(protocol.MsgData, pkts[0])
 		return
 	}
-	if byte(s.peerCaps.Load())&protocol.CapBatching != 0 {
+	if s.peerCaps.Load()&uint32(protocol.CapBatching) != 0 {
 		if payload, err := encodeBatch(pkts); err == nil && s.encryptSend(protocol.MsgDataBatch, payload) {
 			s.stats.BatchesSent.Add(1)
 			return
