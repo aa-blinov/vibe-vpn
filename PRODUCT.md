@@ -124,8 +124,11 @@ Confirmed by the code:
   policy that allows only loopback, the tunnel and the server endpoints.
 - Client enrollment (`vibe-vpn enroll`): generates a client keypair,
   registers it in the server allowlist and writes the client config.
-- A Noise XK handshake with a pinned server key and an optional allowlist
-  of client keys.
+- A Noise XK handshake with a pinned server key and an optional allowlist of
+  client keys. An empty allowlist admits any client with a valid static key;
+  this is the deliberate pairing-first default (setup/enroll stay zero-config
+  and the server logs a warning), and a non-empty `peers` list restricts
+  access.
 - A fresh 12-byte random nonce per frame, an RFC 6479-style replay window
   of 2048 sequence numbers, and a payload length inside the ciphertext that
   tells the receiver how much of the tail is padding.
@@ -184,6 +187,12 @@ Deliberately not true, and worth knowing before a change:
   CLI-driven (`enroll`); the web dashboard is a loopback-only single-profile
   operator surface with no user accounts or remote access, and it edits
   existing profiles without generating or exposing private keys.
+- Default-deny client allowlisting is not enabled: an empty `peers` list
+  admits any client holding a valid Noise static key, so the server logs a
+  warning and `docs/protocol.md` tells operators to enroll clients or set
+  `peers` for production. This keeps the pairing-first setup/enroll flow
+  zero-config; turning it into a hard fail-closed default would need a
+  deliberate operator migration path.
 - The server is Linux-only, and the desync path needs the nfqws binary
   built from zapret.
 - The client needs root or `CAP_NET_ADMIN`, on the host that owns the

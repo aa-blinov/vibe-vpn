@@ -35,7 +35,7 @@ const (
 )
 
 func TestMain(m *testing.M) {
-	if os.Getenv("VPN_INTEGRATION") == "" && os.Getenv("VPN_SOAK") == "" {
+	if os.Getenv("VPN_INTEGRATION") == "" && os.Getenv("VPN_SOAK") == "" && os.Getenv("VPN_PERF_NETEM") == "" {
 		os.Exit(0) // skipped by default
 	}
 	os.Exit(m.Run())
@@ -54,6 +54,13 @@ func runCmd(args ...string) error {
 func runInNS(ns string, args ...string) error {
 	full := append([]string{"ip", "netns", "exec", ns}, args...)
 	return runCmd(full...)
+}
+
+// runInNSOutput runs a command inside ns and returns its combined output.
+func runInNSOutput(ns string, args ...string) (string, error) {
+	full := append([]string{"ip", "netns", "exec", ns}, args...)
+	out, err := exec.Command(full[0], full[1:]...).CombinedOutput()
+	return string(out), err
 }
 
 // removeInputRules deletes the firewall rules the test inserted, by handle.

@@ -14,6 +14,8 @@ What has been checked automatically and what still needs a human reviewer.
 | Fuzzing | `go test -fuzz` (framing, replay, IPv4 parse) | no crashes; run on every push (30s) and before every release (60s) |
 | End-to-end | integration test with real TUN devices in a network namespace | passes |
 | Performance gates | `make perf`: AEAD latency, loopback pipeline throughput, stateless cookie flood | pass with loose regression thresholds (see Performance) |
+| Lossy-network gate | `make perf-netem`: real TUN + netns with `tc netem` 15 ms ± 3 ms and 1% loss each way | ICMP loss/latency and TCP throughput thresholds checked in CI |
+| Wintun stress | `tests/wintun-stress.ps1` on a real Windows Wintun adapter | ICMP, HTTPS download/upload and 4-flow concurrent burst pass thresholds |
 | Dependencies | Dependabot (go modules + GitHub Actions) | enabled; updates reviewed before merge |
 
 ## Manual verification performed
@@ -61,6 +63,20 @@ What has been checked automatically and what still needs a human reviewer.
   deliberately loose for shared runners; they catch order-of-magnitude
   regressions, not 10-20% drift. Real-network latency/loss and Windows Wintun
   throughput still need a dedicated host benchmark.
+- **Lossy-network gate (`make perf-netem`):** `TestPerfNetem` brings up the
+  real server/client TUN pair in a network namespace, serves a ~2 MB HTTP
+  body from the host to the client namespace through the tunnel, and applies
+  `tc netem delay 15ms 3ms loss 1%` on both ends of the veth pair (~30 ms RTT
+  and ~2% combined loss). Gates: ICMP loss ≤20%, average RTT ≤150 ms,
+  single-flow TCP download ≥0.05 MB/s across the lossy path, and the tunnel
+  answers ping afterwards.
+- **Wintun stress test (`tests/wintun-stress.ps1`):** run on Windows against
+  the live service with the tunnel default route active. Latest run on the
+  development PC: 100/100 pings via 10.77.0.1, 0% loss, average RTT 81.2 ms
+  (min 80, max 87); sequential HTTPS download 2.48 MB/s average over 3 cycles;
+  upload 0.82 MB/s average over 3 cycles; 4/4 concurrent download flows,
+  3.27 MB/s aggregate. Gates: loss ≤2%, avg RTT ≤250 ms, download ≥1 MB/s,
+  upload ≥0.3 MB/s, all concurrent flows HTTP 200.
 
 ## What remains
 

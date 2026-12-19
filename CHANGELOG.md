@@ -88,6 +88,16 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   the Linux implementation is a no-op (interface deletion drops the routes).
   Verified live by stopping the Windows SCM service and checking adapter,
   routes, DNS and direct HTTPS while stopped.
+- Lossy-network perf gate and Windows Wintun stress test: `make perf-netem`
+  runs `TestPerfNetem` in a netns with `tc netem delay 15ms 3ms loss 1%` on
+  both veth ends and gates ICMP loss/RTT and TCP throughput through the real
+  tunnel; CI runs it after integration. `tests/wintun-stress.ps1` drives a
+  live Windows Wintun tunnel (100 pings, sequential HTTPS down/up and a
+  4-flow concurrent burst) with thresholds; measured 0% loss, 81.2 ms avg RTT,
+  2.48 MB/s down, 0.82 MB/s up, 4/4 concurrent flows. Server logs a startup
+  warning when `peers` is empty, and the pairing-first empty-allowlist default
+  is documented as a deliberate prototype choice (use `enroll`/`peers` for
+  production).
 - Performance gates and stateless-cookie stress tests: `make perf` runs AEAD
   latency (gate 60 µs/op), full client/server loopback UDP pipeline throughput
   (gate 5k pkt/s) and a 20,000-datagram cookie-less first-datagram flood from

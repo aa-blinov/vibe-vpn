@@ -93,6 +93,9 @@ func runServer(args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(peers) == 0 {
+		logger.Printf("warning: peers allowlist is empty; any client with a valid Noise static key may connect (run vibe-vpn enroll or set peers: to restrict)")
+	}
 
 	// Data plane: open the server TUN and configure the gateway address.
 	iface, err := tun.Open(sc.Interface, sc.MTU)

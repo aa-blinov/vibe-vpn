@@ -271,7 +271,7 @@ examples in `configs/` carry every key with a comment.
 | `dns` | empty | Upstream resolver `host:port`; when set the server answers DNS on the gateway `:53`. |
 | `outbound_interface` | `eth0` | The interface the NAT rule sends traffic out of. |
 | `nat` | `false` | Install the nftables masquerade. The generated `server.yaml` sets it to `true`. |
-| `peers` | empty | Client public keys allowed to connect. Empty allows any client that holds the server key. |
+| `peers` | empty | Optional client allowlist of base64 public keys. Empty means any client with a valid Noise static key may connect: the pairing-first prototype default, with a startup warning. Use `vibe-vpn enroll` or list keys here to restrict production access. |
 | `max_sessions` | `1024` | Concurrent authenticated sessions. A `/24` subnet holds 253 addresses, so a `/16` is needed for 1024. Unauthenticated handshakes are bounded separately and never consume these slots or addresses. |
 | `max_pending_handshakes` | `2048` | Cap on unauthenticated pending handshakes (at most 64 per source address); reaped on the handshake timeout. |
 | `mtu` | `1280` | Tunnel MTU. |
@@ -302,14 +302,17 @@ make build         # build ./bin/vibe-vpn
 make test          # unit tests, ./internal/... ./cmd/...
 make cover         # the same suite with per-package coverage
 make perf          # AEAD, loopback pipeline and cookie-flood perf gates
+make perf-netem    # real TUN + netem delay/loss perf gate (root)
 make vet           # go vet ./...
 make integration   # real TUN devices in a network namespace (root)
 make soak          # a 30-second ping flood against a live tunnel (root)
 make install       # the binary, the systemd units and the example configs
 ```
 
-`make integration` and `make soak` need root, `iproute2`, `nftables` and
-`/dev/net/tun`. `make test` covers the packages under `internal/` and
+`make integration`, `make soak` and `make perf-netem` need root, `iproute2`,
+`nftables` and `/dev/net/tun`; `perf-netem` also needs `tc` with `netem` and
+`curl`. The Windows Wintun stress test runs against the live client service:
+`powershell -File tests\wintun-stress.ps1 -ConfigPath dist\client\client.yaml -Exe dist\vibe-vpn.exe`. `make test` covers the packages under `internal/` and
 `cmd/vpn/`.
 
 CI runs `gofmt`, `go vet`, `staticcheck`, `gosec`, `govulncheck`, the unit

@@ -160,8 +160,11 @@ S -> C: e, ee        (payload: empty)
 C -> S: s, se        (payload: empty)   -> Split()
 ```
 
-- The client is authenticated by its static key (message 3); the server may
-  enforce a `peers` allowlist.
+- The client is authenticated by its static key (message 3); when the server
+  has a `peers` allowlist, only client keys listed there are admitted. An
+  empty list is the explicit pairing-first prototype default: any client with
+  a valid static key is accepted (the server logs a warning at startup), and
+  `vibe-vpn enroll` populates the list for restricted deployments.
 - After `Split()`:
   - client: `sendKey = C->S`, `recvKey = S->C`
   - server: `sendKey = S->C`, `recvKey = C->S`

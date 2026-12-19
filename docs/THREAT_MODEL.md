@@ -140,10 +140,17 @@ Per-asset, with the adversary that defeats the mitigation called out.
 
 - Threats: misconfiguration (any key trusted), operator typos.
 - Mitigations: explicit allowlist format in YAML; pinning warnings on
-  unknown client key.
+  unknown client key. An empty/omitted `peers` list admits any client with a
+  valid Noise static key; this is the documented pairing-first default, the
+  server logs a startup warning while the list is empty, and `vibe-vpn
+  enroll` populates the list. Default-deny is intentionally not enabled
+  because it would break zero-config setup/enroll flows without an operator
+  migration path.
 - Residual: a typo on the operator's side is undetectable to the server.
   No out-of-band channel is required for a known client to jump hosts,
   because the client proves possession of the private key via Noise XK.
+  With an empty list, possession of any valid client static key is enough to
+  connect.
 
 ### A4 — Session keys, A5 — Ephemeral keys
 

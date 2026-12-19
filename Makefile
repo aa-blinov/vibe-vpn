@@ -15,7 +15,7 @@ LDFLAGS           := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main
 export CGO_ENABLED=0
 export GOFLAGS ?= -mod=readonly
 
-.PHONY: all build build-windows build-reproducible install vet fmt test cover perf integration soak clean run-server run-client
+.PHONY: all build build-windows build-reproducible install vet fmt test cover perf perf-netem integration soak clean run-server run-client
 
 all: build
 
@@ -49,6 +49,10 @@ perf:
 # namespace. Requires root, iproute2, nftables and /dev/net/tun.
 integration: build
 	sudo env VPN_INTEGRATION=1 VPN_BIN=$$(pwd)/$(BIN) $(GO) test ./test/integration/ -v -count=1
+
+# Real-TUN perf gate with tc netem delay/loss on the veth path (root).
+perf-netem: build
+	sudo env VPN_PERF_NETEM=1 VPN_BIN=$$(pwd)/$(BIN) $(GO) test ./test/integration/ -run TestPerfNetem -v -count=1
 
 # Long-running reliability soak (root required). Set SOAK_SECONDS to change the
 # duration (default 30).

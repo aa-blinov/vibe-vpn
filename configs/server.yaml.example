@@ -17,9 +17,10 @@ server:
   # Interface the server uses to reach the internet (used for the NAT rule).
   outbound_interface: eth0
   nat: true
-  # Optional client allowlist. When non-empty, only these client public keys
-  # may connect. A reconnecting client keeps the address of its previous
-  # session.
+  # Optional client allowlist. An empty/omitted list allows any client with a
+  # valid Noise static key (pairing-first prototype default; the server warns
+  # at startup). A non-empty list restricts access to these public keys; use
+  # `vibe-vpn enroll` or fill it for production.
   # peers:
   #   - CHANGE_ME_CLIENT_PUBLIC_KEY
   mtu: 1280

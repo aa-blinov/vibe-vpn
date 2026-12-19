@@ -99,3 +99,6 @@ jobs:
       - name: integration
         run: |
           sudo env VPN_INTEGRATION=1 VPN_BIN="$(pwd)/bin/vibe-vpn" go test ./test/integration/ -v -count=1
+      - name: perf netem (delay + loss)
+        run: |
+          sudo env VPN_PERF_NETEM=1 VPN_BIN="$(pwd)/bin/vibe-vpn" go test ./test/integration/ -run TestPerfNetem -v -count=1
