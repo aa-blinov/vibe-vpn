@@ -118,10 +118,17 @@ same session layer and the same three carriers.
   response. The raw carrier has no banner, no ALPN and no handshake of its
   own, and the server closes a connection whose Noise handshake never
   completes.
-- **Falls back between carriers.** The client tries its configured
-  transports in order on every reconnect and, if a carrier connects but its
+- **Falls back between carriers.** The client races its configured
+  transports with a staggered Happy Eyeballs dial (250 ms delay, immediate on
+  error), closes losing connections, and if a carrier connects but its
   handshake fails, rotates to the next one instead of retrying the broken
   primary forever; a completed handshake restores the primary order.
+- **Migrates a live session between carriers.** When the current carrier
+  fails, an authenticated `migrate` frame moves the existing Noise session to
+  a fresh UDP, TLS or raw TCP carrier without a new handshake. Keys, replay
+  windows, assigned addresses and rekey state survive the switch; a replayed
+  migration frame is rejected and a failed migration falls back to a full
+  reconnect.
 - **Runs as a service.** `vibe-vpn quick up|down|status` manages the client
   as a background daemon, systemd units ship for both roles, and
   `vibe-vpn status` reads a running daemon through a control socket.

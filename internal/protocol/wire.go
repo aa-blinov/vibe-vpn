@@ -28,6 +28,8 @@ const (
 	MsgRekeyAck     byte = 0x0D // server -> client: rekey complete, encrypted under the new keys
 	MsgCapabilities byte = 0x0E // both: extension bitmask negotiated after handshake
 	MsgDataBatch    byte = 0x0F // both: several IP packets in one AEAD frame
+	MsgMigrate      byte = 0x10 // client->server: first frame on a new transport, keys kept
+	MsgMigrateAck   byte = 0x11 // server->client: new transport accepted
 )
 
 // Capability bits carried in MsgCapabilities.
@@ -36,10 +38,13 @@ const (
 	// 2-byte length prefix per inner IP packet instead of a full frame
 	// header: 39 bytes saved per extra small packet).
 	CapBatching byte = 1 << 0
+	// CapMigration advertises support for moving an authenticated session
+	// to a new transport with MsgMigrate without a new Noise handshake.
+	CapMigration byte = 1 << 1
 )
 
 // SupportedCapabilities is what this implementation can negotiate.
-const SupportedCapabilities = CapBatching
+const SupportedCapabilities = CapBatching | CapMigration
 
 // CookieLen is the size of an anti-DoS handshake cookie.
 const CookieLen = 32
@@ -89,6 +94,10 @@ func TypeName(t byte) string {
 		return "capabilities"
 	case MsgDataBatch:
 		return "data-batch"
+	case MsgMigrate:
+		return "migrate"
+	case MsgMigrateAck:
+		return "migrate-ack"
 	}
 	return fmt.Sprintf("unknown(%d)", t)
 }
@@ -109,6 +118,16 @@ func IsHandshake(t byte) bool {
 func IsRekey(t byte) bool {
 	switch t {
 	case MsgRekey1, MsgRekey2, MsgRekey3, MsgRekeyAck:
+		return true
+	}
+	return false
+}
+
+// IsControl reports whether the type is session control traffic rather than
+// tunneled payload (used only by documentation/tools; all travel encrypted).
+func IsControl(t byte) bool {
+	switch t {
+	case MsgKeepalive, MsgClose, MsgDecoy, MsgCapabilities, MsgMigrate, MsgMigrateAck:
 		return true
 	}
 	return false

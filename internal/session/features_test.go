@@ -2,13 +2,23 @@ package session
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"net"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/aa-blinov/vibe-vpn/internal/crypto"
 	"github.com/aa-blinov/vibe-vpn/internal/protocol"
+	"github.com/aa-blinov/vibe-vpn/internal/transport"
+	"github.com/aa-blinov/vibe-vpn/internal/transport/rawtcp"
+	"github.com/aa-blinov/vibe-vpn/internal/transport/tlsx"
+	"github.com/aa-blinov/vibe-vpn/internal/transport/udp"
 )
 
 func discardLogger() *log.Logger { return log.New(discard{}, "", 0) }
@@ -302,6 +312,343 @@ func TestPendingHandshakesBoundedAndSeparateFromSessions(t *testing.T) {
 	// A fresh transport is accepted again after the slots were reclaimed.
 	if !mgr.HandleTransport(t3) {
 		t.Fatal("pending slot was not reclaimed")
+	}
+}
+
+// ---------------------------------------------------------------- migration
+
+func TestMigrationPreservesSession(t *testing.T) {
+	serverKP := testKeypair(t)
+	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
+	client, ctun, assigned := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{})
+	clientIP := waitAssigned(t, assigned)
+	waitFor(t, "migration capability negotiated", func() bool {
+		return client.peerCaps.Load()&uint32(protocol.CapMigration) != 0
+	})
+	initialHandshake := client.Stats().HandshakeNanos.Load()
+	if initialHandshake == 0 {
+		t.Fatal("initial handshake duration missing")
+	}
+
+	// Break the current carrier: the client should move the existing
+	// Noise session to a freshly dialed transport with no new handshake.
+	client.ForceTransportError()
+	waitFor(t, "session to migrate", func() bool {
+		return client.Stats().Migrations.Load() >= 1
+	})
+	if got := client.Stats().Handshakes.Load(); got != 1 {
+		t.Fatalf("migration performed a handshake: handshakes=%d", got)
+	}
+	if got := client.Stats().Reconnects.Load(); got != 0 {
+		t.Fatalf("migration counted as reconnect: %d", got)
+	}
+	if got := client.Stats().HandshakeNanos.Load(); got != initialHandshake {
+		t.Fatal("handshake timestamp changed during migration")
+	}
+	if !client.IP().Equal(clientIP) {
+		t.Fatalf("assigned IP changed: got %v want %v", client.IP(), clientIP)
+	}
+	waitFor(t, "server pending pool clean after migration", func() bool {
+		return srv.mgr.Pending() == 0
+	})
+
+	// Keys, replay windows and addresses survived: bidirectional traffic works.
+	injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte("after-migration"))
+	if pkt := srv.readTUNPacket(t); !net.IP(pkt[12:16]).Equal(clientIP) {
+		t.Fatalf("migrated packet source = %v, want %v", net.IP(pkt[12:16]), clientIP)
+	}
+	srv.tun.in <- ipv4(net.ParseIP("8.8.8.8"), clientIP, []byte("reply-after-migration"))
+	select {
+	case pkt := <-ctun.out:
+		if len(pkt) != len("reply-after-migration")+20 {
+			t.Fatalf("unexpected reply length %d", len(pkt))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("reply after migration did not arrive")
+	}
+
+	// A second failure migrates again from the new carrier.
+	client.ForceTransportError()
+	waitFor(t, "second migration", func() bool {
+		return client.Stats().Migrations.Load() >= 2
+	})
+	if got := client.Stats().Handshakes.Load(); got != 1 {
+		t.Fatalf("second migration changed handshake count: %d", got)
+	}
+	injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte("after-migration-2"))
+	if pkt := srv.readTUNPacket(t); !net.IP(pkt[16:20]).Equal(net.ParseIP("8.8.8.8")) {
+		t.Fatal("packet after second migration did not arrive")
+	}
+}
+
+// TestMigrationAcrossTransports moves one authenticated Noise session across
+// three concrete carriers — UDP -> raw TCP -> TLS — using MsgMigrate. The
+// server must keep a single session and the client must not run another
+// handshake; tunnel traffic keeps flowing after every switch.
+func TestMigrationAcrossTransports(t *testing.T) {
+	serverKP := testKeypair(t)
+	mgr, err := NewManager(ServerConfig{
+		Keypair:          serverKP,
+		Subnet:           testSubnet(t),
+		MTU:              1280,
+		Keepalive:        time.Second,
+		SessionTimeout:   5 * time.Second,
+		HandshakeTimeout: 2 * time.Second,
+		Log:              discardLogger(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun := newFakeTUN()
+	mgr.SetTUN(tun)
+
+	us, err := udp.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	us.SetOnNewPeer(func(_ netip.AddrPort, tr transport.Transport) bool { return mgr.HandleTransport(tr) })
+
+	rs, err := rawtcp.Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs.SetOnConn(func(tr transport.Transport) bool { return mgr.HandleTransport(tr) })
+
+	certPEM, keyPEM, err := tlsx.GenerateSelfSigned("localhost", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile, keyFile := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ts, err := tlsx.Listen("127.0.0.1:0", certFile, keyFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.SetOnConn(func(tr transport.Transport) bool { return mgr.HandleTransport(tr) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go mgr.TunLoop(ctx)
+	t.Cleanup(func() {
+		cancel()
+		us.Close()
+		rs.Close()
+		ts.Close()
+	})
+
+	carriers := []func() (transport.Transport, error){
+		func() (transport.Transport, error) { return udp.Dial(us.Addr().String()) },
+		func() (transport.Transport, error) { return rawtcp.Dial(rs.Addr().String()) },
+		func() (transport.Transport, error) {
+			return tlsx.Dial(ts.Addr().String(), "localhost", nil, true, "chrome")
+		},
+	}
+	var calls atomic.Int32
+	dial := func() (transport.Transport, error) {
+		i := int(calls.Add(1) - 1)
+		if i >= len(carriers) {
+			i = len(carriers) - 1
+		}
+		return carriers[i]()
+	}
+
+	client := NewClient(ClientConfig{
+		Keypair:          testKeypair(t),
+		ServerPublic:     serverKP.Public,
+		MTU:              1280,
+		Keepalive:        500 * time.Millisecond,
+		SessionTimeout:   10 * time.Second,
+		HandshakeTimeout: 3 * time.Second,
+		Dial:             dial,
+		Log:              discardLogger(),
+	})
+	ctun := newFakeTUN()
+	assigned := make(chan net.IP, 4)
+	cctx, ccancel := context.WithCancel(context.Background())
+	t.Cleanup(ccancel)
+	go client.Run(cctx, ctun, func(a Assignment) {
+		select {
+		case assigned <- a.IP:
+		default:
+		}
+	})
+	clientIP := waitAssigned(t, assigned)
+	waitFor(t, "migration capability negotiated", func() bool {
+		return client.peerCaps.Load()&uint32(protocol.CapMigration) != 0
+	})
+
+	checkFlow := func(label string) {
+		t.Helper()
+		payload := []byte(label)
+		injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), payload)
+		select {
+		case pkt := <-tun.out:
+			if !bytes.Equal(pkt[20:], payload) {
+				t.Fatalf("%s: server payload = %q, want %q", label, pkt[20:], payload)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: client->server packet did not arrive", label)
+		}
+		reply := []byte("reply-" + label)
+		tun.in <- ipv4(net.ParseIP("8.8.8.8"), clientIP, reply)
+		select {
+		case pkt := <-ctun.out:
+			if !bytes.Equal(pkt[20:], reply) {
+				t.Fatalf("%s: client payload = %q, want %q", label, pkt[20:], reply)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: server->client packet did not arrive", label)
+		}
+	}
+
+	checkFlow("udp")
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("initial connection used %d dials, want 1", got)
+	}
+
+	for i, label := range []string{"rawtcp", "tls"} {
+		client.ForceTransportError()
+		wantMigrations := uint64(i + 1)
+		waitFor(t, "migration to "+label, func() bool {
+			return client.Stats().Migrations.Load() >= wantMigrations
+		})
+		if got := calls.Load(); got != int32(i+2) {
+			t.Fatalf("after moving to %s: dial calls = %d, want %d", label, got, i+2)
+		}
+		waitFor(t, "server pending clean after "+label, func() bool {
+			return mgr.Pending() == 0
+		})
+		if got := mgr.Active(); got != 1 {
+			t.Fatalf("after moving to %s: active server sessions = %d, want 1", label, got)
+		}
+		if got := client.Stats().Handshakes.Load(); got != 1 {
+			t.Fatalf("after moving to %s: handshakes = %d, want 1", label, got)
+		}
+		checkFlow(label)
+	}
+}
+
+// firstFrameTransport remembers the first frame sent on a carrier so a test
+// can replay it from another path.
+type firstFrameTransport struct {
+	transport.Transport
+	mu    sync.Mutex
+	first []byte
+}
+
+func (f *firstFrameTransport) Send(b []byte) error {
+	f.mu.Lock()
+	if f.first == nil {
+		f.first = append([]byte(nil), b...)
+	}
+	f.mu.Unlock()
+	return f.Transport.Send(b)
+}
+
+func (f *firstFrameTransport) FirstFrame() []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]byte(nil), f.first...)
+}
+
+// TestMigrationRejectsReplayedFrame replays a captured MsgMigrate frame from
+// a different path. The AEAD tag is valid, but the sequence number was already
+// consumed by the authenticated session, so the server must leave the current
+// carrier untouched and reject the placeholder.
+func TestMigrationRejectsReplayedFrame(t *testing.T) {
+	serverKP := testKeypair(t)
+	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
+	capturedCh := make(chan *firstFrameTransport, 1)
+	var dialCalls atomic.Int32
+	client := NewClient(ClientConfig{
+		Keypair:          testKeypair(t),
+		ServerPublic:     serverKP.Public,
+		MTU:              1280,
+		Keepalive:        500 * time.Millisecond,
+		SessionTimeout:   10 * time.Second,
+		HandshakeTimeout: 3 * time.Second,
+		Dial: func() (transport.Transport, error) {
+			tr, err := udp.Dial(srv.addr)
+			if err != nil {
+				return nil, err
+			}
+			if dialCalls.Add(1) == 2 {
+				ct := &firstFrameTransport{Transport: tr}
+				capturedCh <- ct
+				return ct, nil
+			}
+			return tr, nil
+		},
+		Log: discardLogger(),
+	})
+	ctun := newFakeTUN()
+	assigned := make(chan net.IP, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go client.Run(ctx, ctun, func(a Assignment) {
+		select {
+		case assigned <- a.IP:
+		default:
+		}
+	})
+	clientIP := waitAssigned(t, assigned)
+	waitFor(t, "migration capability negotiated", func() bool {
+		return client.peerCaps.Load()&uint32(protocol.CapMigration) != 0
+	})
+
+	client.ForceTransportError()
+	waitFor(t, "session to migrate", func() bool {
+		return client.Stats().Migrations.Load() >= 1
+	})
+	var capTr *firstFrameTransport
+	select {
+	case capTr = <-capturedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("migration transport was not dialed")
+	}
+	frame := capTr.FirstFrame()
+	if len(frame) == 0 {
+		t.Fatal("no migration frame was captured")
+	}
+
+	replay, err := udp.Dial(srv.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replay.Close()
+	if err := replay.Send(frame); err != nil {
+		t.Fatal(err)
+	}
+	// The server processes the replay synchronously on localhost; give it a
+	// moment, then verify the real session was not disturbed.
+	time.Sleep(250 * time.Millisecond)
+	if got := client.Stats().Migrations.Load(); got != 1 {
+		t.Fatalf("replayed frame moved the session: migrations=%d", got)
+	}
+	if got := client.Stats().Reconnects.Load(); got != 0 {
+		t.Fatalf("replayed frame caused reconnect: reconnects=%d", got)
+	}
+	waitFor(t, "server pending pool clean after replay", func() bool {
+		return srv.mgr.Pending() == 0
+	})
+	if got := srv.mgr.Active(); got != 1 {
+		t.Fatalf("active sessions after replay = %d, want 1", got)
+	}
+
+	// Data still flows over the legitimate migrated carrier.
+	injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte("after-replay"))
+	select {
+	case pkt := <-srv.tun.out:
+		if !bytes.Equal(pkt[20:], []byte("after-replay")) {
+			t.Fatalf("payload = %q", pkt[20:])
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("packet after rejected replay did not arrive")
 	}
 }
 

@@ -6,10 +6,11 @@ vibe-vpn precisely enough that a reviewer can check the implementation
 states the security properties the protocol claims, the invariants it relies
 on, and the points that deserve scrutiny.
 
-Version: 0.3 (as implemented; assign frame v2 adds IPv6 addressing, v1
+Version: 0.4 (as implemented; assign frame v2 adds IPv6 addressing, v1
 IPv4-only assignments are still accepted by clients; adds capability
-negotiation, batched data frames and confirmed rekey with overlapping key
-epochs). Review status: pending external review.
+negotiation, batched data frames, confirmed rekey with overlapping key
+epochs, and authenticated transport migration). Review status: pending
+external review.
 
 ## 1. Notation and scope
 
@@ -98,14 +99,18 @@ The ciphertext is over the inner plaintext:
 | 0x0D  | rekey-ack  | server→client | AEAD frame, sealed with the new epoch |
 | 0x0E  | capabilities | both       | AEAD frame, payload `[flags:1]` |
 | 0x0F  | data-batch | both         | AEAD frame, repeated `[len:2][IP packet]` |
+| 0x10  | migrate    | client→server | AEAD frame, empty payload, first frame on a new carrier |
+| 0x11  | migrate-ack | server→client | AEAD frame, empty payload, sent on the new carrier |
 
 Payloads: `data` = one IPv4 or IPv6 packet (≤ MTU); `data-batch` = one or
 more non-empty IP packets each prefixed with a 2-byte big-endian length,
 total payload ≤ MTU, at most 64 entries; `keepalive` = 8-byte monotonic
 cookie; `assign` v2 = `[prefix4:1][client IP4:4][gateway IP4:4][prefix6:1]
 [client IP6:16][gateway IP6:16]` (IPv6 fields zero when disabled; the v1
-form is the first 9 bytes); `rekey*` = raw Noise message; `decoy`/`close` =
-arbitrary bytes; `capabilities` bit 0 (`0x01`) = `data-batch` support.
+form is the first 9 bytes); `rekey*` = raw Noise message; `decoy`/`close`/
+`migrate`/`migrate-ack` = arbitrary or empty bytes; `capabilities` bit 0
+(`0x01`) = `data-batch` support, bit 1 (`0x02`) = transport migration
+support.
 The server verifies the source address of every data packet (including
 every packet inside `data-batch`) against the address(es) assigned to that
 session, in both families.
@@ -117,8 +122,10 @@ After the handshake, the server sends `capabilities` immediately after
 receives `assign`. Both sides enable a feature only when the peer's
 bitmask carries the matching bit. Unknown message types are ignored, so an
 older peer never receives a `data-batch` frame, and a newer client talking
-to an older server simply keeps sending single `data` frames. Capabilities
-are per-session state and reset on reconnect.
+to an older server simply keeps sending single `data` frames. A client only
+attempts transport migration when the server advertised bit 1; without it a
+transport failure falls back to a full handshake. Capabilities are per-session
+state and reset on reconnect.
 
 `data-batch` amortises one 12-byte nonce, 16-byte AEAD tag and 11-byte inner
 header across several small IP packets. A sender packs queued packets until
@@ -172,6 +179,12 @@ C -> S: s, se        (payload: empty)   -> Split()
   accepted for a bounded grace period (15 s) so frames reordered across the
   switch still authenticate; each epoch has its own replay window. The
   epoch is dropped after the grace period.
+- **IV6 (authenticated migration):** a transport switch is requested by a
+  `migrate` frame authenticated under the session's receive key (current or
+  grace epoch) with the matching tag. The frame passes the normal replay
+  window before the server swaps carriers; the ack is sealed under the current
+  send keys on the new carrier. Keys, sequence numbers, replay windows,
+  assigned addresses and rekey state are preserved.
 
 ## 6. Rekey
 
@@ -199,7 +212,29 @@ nothing is paused or dropped while a rekey is in flight.
 This provides forward secrecy across rekeys and preserves traffic during key
 rotation.
 
-## 7. Keepalive, timeout, reconnect
+## 7. Transport migration and Happy Eyeballs
+
+A live session is not bound to one carrier. When the current transport fails
+(or stops delivering frames), the client dials a new carrier, sends `migrate`
+as its first frame (sealed under the current send keys), and waits for
+`migrate-ack` sealed under the current keys. On success the client swaps its
+send path and keeps all key epochs, replay windows, assigned addresses and
+rekey timers; no Noise handshake is performed. The server recognises the
+frame by probing authenticated sessions with their receive keys, routes it to
+the matching session, opens it through the normal replay window, sends
+`migrate-ack` on the new carrier, then closes the old carrier. A replayed or
+forged `migrate` frame is rejected; a failed ack attempt leaves the old
+carrier active on the server, and the client falls back to a full handshake.
+The migration is transport-agnostic (UDP, TLS or raw TCP).
+
+Transports are tried with a staggered race (Happy Eyeballs): the primary
+carrier starts first, the next candidate is launched after 250 ms or
+immediately when a dial fails, and the first successful carrier wins; losing
+successful dials are closed. After a full handshake the primary order is
+restored. Migration attempts do not reset the rotation, so a blocked carrier
+is not retried on every failure.
+
+## 8. Keepalive, timeout, reconnect
 
 - The client sends `keepalive` frames containing an 8-byte monotonic cookie;
   the server echoes it verbatim. The client derives RTT from the echoed cookie.
@@ -209,7 +244,7 @@ rotation.
 - `decoy` frames are authenticated and discarded; they keep the flow alive and
   obscure timing without affecting protocol state.
 
-## 8. Security claims
+## 9. Security claims
 
 The protocol claims, against a network adversary (passive eavesdropper, active
 injection/replay, spoofed endpoints):
@@ -244,7 +279,7 @@ The protocol does **not** claim:
 - **Key-at-rest protection** unless `keygen -encrypt` is used (scrypt +
   ChaCha20-Poly1305).
 
-## 9. Points for review
+## 10. Points for review
 
 - AEAD associated data is empty; verify the intended semantics (metadata
   authenticated, nothing binds the frame to a specific session beyond the key
@@ -263,3 +298,9 @@ The protocol does **not** claim:
 - `data-batch` validation: rejected on truncated entries, trailing bytes,
   zero-length packets and entry counts above 64; every contained packet is
   subject to the same source-address and MTU checks as `data`.
+- Transport migration (IV6): verify a replayed `migrate` frame cannot move a
+  session, that a failed ack leaves the old carrier usable, and that the
+  session key/replay state is identical before and after the carrier swap.
+  A captured in-flight `migrate` frame can race the real one to the server and
+  redirect the path (an outage equivalent to dropping the path; the client
+  reconnects); assess whether path confirmation should be strengthened.

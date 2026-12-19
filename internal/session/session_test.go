@@ -408,7 +408,13 @@ func TestReconnect(t *testing.T) {
 	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
 	client, ctun, assigned := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{})
 	clientIP := waitAssigned(t, assigned)
+	waitFor(t, "capabilities negotiated", func() bool {
+		return client.peerCaps.Load()&uint32(protocol.CapMigration) != 0
+	})
 
+	// Simulate a server that did not advertise migration support; the
+	// transport failure must then fall back to a full Noise reconnect.
+	client.peerCaps.Store(0)
 	client.ForceTransportError()
 	waitFor(t, "client to reconnect", func() bool {
 		return client.Stats().Handshakes.Load() >= 2

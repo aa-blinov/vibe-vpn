@@ -5,7 +5,7 @@ import "testing"
 func TestTypeConstants(t *testing.T) {
 	types := []byte{MsgHandshake1, MsgHandshake2, MsgHandshake3, MsgData,
 		MsgKeepalive, MsgClose, MsgRekey1, MsgRekey2, MsgRekey3, MsgAssign, MsgDecoy,
-		MsgCookie, MsgRekeyAck, MsgCapabilities, MsgDataBatch}
+		MsgCookie, MsgRekeyAck, MsgCapabilities, MsgDataBatch, MsgMigrate, MsgMigrateAck}
 	seen := make(map[byte]bool)
 	for _, tp := range types {
 		if tp == 0 || seen[tp] {

@@ -258,7 +258,9 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 
 		case <-keepalive.C:
 			if time.Since(c.lastRecv) > c.cfg.SessionTimeout {
-				c.reconnect(ctx, tun, onAssign)
+				if !c.tryMigrate(ctx) {
+					c.reconnect(ctx, tun, onAssign)
+				}
 				continue
 			}
 			if c.connected {
@@ -287,7 +289,9 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 // stop draining (a reconnect replaced the receive channel).
 func (c *Client) drainRecv(r recvResult, tun TUN, ctx context.Context, onAssign func(Assignment)) bool {
 	if r.err != nil {
-		c.reconnect(ctx, tun, onAssign)
+		if !c.tryMigrate(ctx) {
+			c.reconnect(ctx, tun, onAssign)
+		}
 		return true
 	}
 	c.lastRecv = time.Now()
@@ -554,6 +558,9 @@ func (c *Client) handleFrame(data []byte, tun TUN) error {
 		return nil
 
 	case protocol.MsgRekeyAck:
+		return nil
+
+	case protocol.MsgMigrate, protocol.MsgMigrateAck:
 		return nil
 
 	case protocol.MsgCapabilities:
@@ -874,7 +881,13 @@ func (c *Client) teardownTransport() {
 }
 
 func (c *Client) encryptSend(typ byte, pt []byte) bool {
-	if c.keys == nil {
+	return c.sendFrameOn(c.t, typ, pt)
+}
+
+// sendFrameOn seals one frame with the active send keys and sends it on dst.
+// It is shared by normal sends and by the migration request on a new carrier.
+func (c *Client) sendFrameOn(dst transport.Transport, typ byte, pt []byte) bool {
+	if c.keys == nil || dst == nil {
 		return false
 	}
 	padding := c.cfg.Shaping.PaddingFor(framing.InnerHeaderLen + len(pt))
@@ -882,7 +895,7 @@ func (c *Client) encryptSend(typ byte, pt []byte) bool {
 		c.pacer.wait(c.cfg.Shaping.WireLen(framing.InnerHeaderLen + len(pt)))
 	}
 	wire, _ := c.keys.seal(c.tag, typ, pt, makePadding(padding))
-	err := c.t.Send(wire)
+	err := dst.Send(wire)
 	framing.PutWire(wire)
 	if err != nil {
 		return false
@@ -890,10 +903,82 @@ func (c *Client) encryptSend(typ byte, pt []byte) bool {
 	c.stats.PacketsSent.Add(1)
 	c.stats.BytesSent.Add(uint64(len(wire)))
 	c.stats.recordSize(len(pt))
-	if typ == protocol.MsgData {
+	if typ == protocol.MsgData || typ == protocol.MsgDataBatch {
 		c.lastDataSend = time.Now()
 	}
 	return true
+}
+
+// tryMigrate moves the live session to a freshly dialed transport without a
+// new Noise handshake: MsgMigrate (sealed under the current keys) is the
+// first frame on the new carrier; the server authenticates it, preserves the
+// same key epochs/replay state/address and answers MsgMigrateAck on the new
+// carrier. On any failure the caller falls back to a full reconnect.
+func (c *Client) tryMigrate(ctx context.Context) bool {
+	if !c.connected || c.keys == nil || c.cfg.Dial == nil {
+		return false
+	}
+	if c.peerCaps.Load()&uint32(protocol.CapMigration) == 0 {
+		return false
+	}
+	nt, err := c.cfg.Dial()
+	if err != nil || nt == nil {
+		return false
+	}
+	if !c.sendFrameOn(nt, protocol.MsgMigrate, nil) {
+		_ = nt.Close()
+		return false
+	}
+	ackCh := make(chan recvResult, 1)
+	go func() {
+		b, err := nt.Receive()
+		ackCh <- recvResult{data: b, err: err}
+	}()
+	timeout := c.cfg.HandshakeTimeout
+	if timeout <= 0 {
+		timeout = 5 * time.Second
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		_ = nt.Close()
+		return false
+	case <-timer.C:
+		_ = nt.Close()
+		return false
+	case r := <-ackCh:
+		if r.err != nil {
+			_ = nt.Close()
+			return false
+		}
+		f, fromPrev, fromPending, err := c.openFrame(r.data)
+		releaseBuf(nt, r.data)
+		if err != nil || f.Tag != c.tag || f.Type != protocol.MsgMigrateAck {
+			_ = nt.Close()
+			return false
+		}
+		if fromPrev {
+			c.stats.PrevKeyOpens.Add(1)
+		}
+		if fromPending {
+			c.promotePendingKeys()
+		}
+		old := c.t
+		c.t = nt
+		if old != nil {
+			_ = old.Close()
+		}
+		c.recvCh = make(chan recvResult, 512)
+		go c.transportReader(nt, c.recvCh)
+		c.connected = true
+		c.lastRecv = time.Now()
+		c.stats.Migrations.Add(1)
+		if c.cfg.Log != nil {
+			c.cfg.Log.Printf("session migrated to a new transport (keys preserved)")
+		}
+		return true
+	}
 }
 
 // sendRaw transmits a raw (unframed) message, used for the initial handshake.

@@ -59,8 +59,19 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 - Transport failover rotation: if a carrier connects but its session
   handshake fails, the next reconnect tries the following carrier; a
   completed handshake restores the primary order.
-- New observability: `prev_key_open`, `batches_tx/rx`, `ptb` counters in
-  status lines and Prometheus metrics, plus `pending=` / `vibe_pending_handshakes`.
+- Happy Eyeballs transport race: carriers are dialed in a staggered race
+  (250 ms delay, immediate on dial error), the first successful transport
+  wins and losing successful dials are closed.
+- Authenticated transport migration (`MsgMigrate`/`MsgMigrateAck`,
+  `CapMigration`): when the current carrier fails, the client moves the live
+  Noise session to a new UDP/TLS/raw carrier without a new handshake. Keys,
+  sequence counters, replay windows, assigned addresses and rekey state are
+  preserved; the server verifies the migration frame through the normal
+  replay window and rejects replays; failed migration falls back to a full
+  reconnect.
+- New observability: `prev_key_open`, `batches_tx/rx`, `ptb`, `migrations`
+  counters in status lines and Prometheus metrics, plus `pending=` /
+  `vibe_pending_handshakes`.
 
 ### Fixed
 

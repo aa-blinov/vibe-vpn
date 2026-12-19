@@ -2,16 +2,29 @@ package main
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aa-blinov/vibe-vpn/internal/transport"
 )
 
-type fakeTransport struct{ id string }
+type fakeTransport struct {
+	id      string
+	closed  atomic.Bool
+	onClose func()
+}
 
 func (f *fakeTransport) Send([]byte) error        { return nil }
 func (f *fakeTransport) Receive() ([]byte, error) { return nil, errors.New("fake: closed") }
-func (f *fakeTransport) Close() error             { return nil }
+func (f *fakeTransport) Close() error {
+	f.closed.Store(true)
+	if f.onClose != nil {
+		f.onClose()
+	}
+	return nil
+}
 
 func TestRotatingDialerFailsOverAfterHandshakeFailure(t *testing.T) {
 	mk := func(id string, err error) func() (transport.Transport, error) {
@@ -49,6 +62,104 @@ func TestRotatingDialerFailsOverAfterHandshakeFailure(t *testing.T) {
 	tr, err = dial()
 	if err != nil || tr.(*fakeTransport).id != "tls" {
 		t.Fatalf("after reset: got %v err %v, want tls", tr, err)
+	}
+}
+
+// TestRotatingDialerHappyEyeballsStaggersAndClosesLoser pins the parallel race:
+// a slow primary does not block the secondary, which is launched after the
+// delay and wins; when the primary connects later it is closed, not leaked.
+func TestRotatingDialerHappyEyeballsStaggersAndClosesLoser(t *testing.T) {
+	old := happyEyeballsDelay
+	happyEyeballsDelay = 20 * time.Millisecond
+	t.Cleanup(func() { happyEyeballsDelay = old })
+
+	primaryStarted := make(chan struct{})
+	releasePrimary := make(chan struct{})
+	primaryClosed := make(chan struct{})
+	var once sync.Once
+	var secondCalled atomic.Int32
+	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+		func() (transport.Transport, error) {
+			close(primaryStarted)
+			<-releasePrimary
+			return &fakeTransport{id: "tls", onClose: func() { once.Do(func() { close(primaryClosed) }) }}, nil
+		},
+		func() (transport.Transport, error) {
+			secondCalled.Add(1)
+			return &fakeTransport{id: "udp"}, nil
+		},
+	}, nil)
+
+	start := time.Now()
+	tr, err := dial()
+	if err != nil || tr.(*fakeTransport).id != "udp" {
+		t.Fatalf("winner = %v err %v, want udp", tr, err)
+	}
+	if time.Since(start) < happyEyeballsDelay {
+		t.Fatalf("secondary launched too early: %v", time.Since(start))
+	}
+	if secondCalled.Load() != 1 {
+		t.Fatalf("secondary dial calls = %d, want 1", secondCalled.Load())
+	}
+	select {
+	case <-primaryStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("primary was never started")
+	}
+	close(releasePrimary)
+	select {
+	case <-primaryClosed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("losing transport was not closed")
+	}
+	if tr.(*fakeTransport).closed.Load() {
+		t.Fatal("winning transport was closed")
+	}
+}
+
+// TestRotatingDialerHappyEyeballsFastPrimaryWins verifies that a primary
+// that connects before the stagger delay wins alone and never spawns the
+// secondary dialer.
+func TestRotatingDialerHappyEyeballsFastPrimaryWins(t *testing.T) {
+	old := happyEyeballsDelay
+	happyEyeballsDelay = time.Second
+	t.Cleanup(func() { happyEyeballsDelay = old })
+
+	var secondCalled atomic.Int32
+	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+		func() (transport.Transport, error) { return &fakeTransport{id: "tls"}, nil },
+		func() (transport.Transport, error) {
+			secondCalled.Add(1)
+			return &fakeTransport{id: "udp"}, nil
+		},
+	}, nil)
+	tr, err := dial()
+	if err != nil || tr.(*fakeTransport).id != "tls" {
+		t.Fatalf("winner = %v err %v, want tls", tr, err)
+	}
+	if got := secondCalled.Load(); got != 0 {
+		t.Fatalf("secondary dials = %d, want 0", got)
+	}
+}
+
+// TestRotatingDialerHappyEyeballsErrorStartsNextImmediately makes sure a
+// failed dial accelerates the race instead of waiting out the stagger timer.
+func TestRotatingDialerHappyEyeballsErrorStartsNextImmediately(t *testing.T) {
+	old := happyEyeballsDelay
+	happyEyeballsDelay = 5 * time.Second
+	t.Cleanup(func() { happyEyeballsDelay = old })
+
+	start := time.Now()
+	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+		func() (transport.Transport, error) { return nil, errors.New("tls blocked") },
+		func() (transport.Transport, error) { return &fakeTransport{id: "udp"}, nil },
+	}, nil)
+	tr, err := dial()
+	if err != nil || tr.(*fakeTransport).id != "udp" {
+		t.Fatalf("winner = %v err %v, want udp", tr, err)
+	}
+	if elapsed := time.Since(start); elapsed >= happyEyeballsDelay/2 {
+		t.Fatalf("next carrier was delayed by %v after an immediate error", elapsed)
 	}
 }
 

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"golang.org/x/crypto/chacha20poly1305"
+
 	"github.com/aa-blinov/vibe-vpn/internal/crypto"
 	"github.com/aa-blinov/vibe-vpn/internal/framing"
 	"github.com/aa-blinov/vibe-vpn/internal/ippkt"
@@ -299,6 +301,10 @@ func (m *Manager) HandleTransport(t transport.Transport) bool {
 		pendingIP:      ipKey,
 		pendingCounted: true,
 		pacer:          newPacer(m.cfg.Shaping.PacingBytesPerSec),
+		recvCh:         make(chan recvResult, 512),
+		replyCh:        make(chan []byte, 512),
+		migrateCh:      make(chan migrateReq),
+		readerDone:     make(chan struct{}),
 	}
 	m.mu.Unlock()
 
@@ -570,13 +576,189 @@ type serverSession struct {
 	pendingIP      string
 	pendingCounted bool
 	pacer          *pacer
+	migrateCh      chan migrateReq
+	readerDone     chan struct{}
+
+	probeMu      sync.RWMutex
+	probeActive  [32]byte
+	probePrev    [32]byte
+	probeHasPrev bool
+	detached     bool // transport handed to another session (migration)
+}
+
+// migrateReq asks an authenticated session to adopt a placeholder's new
+// transport after the migration frame has been authenticated.
+type migrateReq struct {
+	t    transport.Transport
+	data []byte
+	resp chan error
+}
+
+var errMigrated = errors.New("session: migrated")
+
+// setProbe publishes the receive key snapshots used to identify migration
+// frames on a new transport. It never touches replay state.
+func (s *serverSession) setProbe(active, prev *Keys) {
+	s.probeMu.Lock()
+	defer s.probeMu.Unlock()
+	if active != nil {
+		s.probeActive = active.recvKey
+	} else {
+		s.probeActive = [32]byte{}
+	}
+	if prev != nil {
+		s.probePrev = prev.recvKey
+		s.probeHasPrev = true
+	} else {
+		s.probePrev = [32]byte{}
+		s.probeHasPrev = false
+	}
+}
+
+// findMigrationTarget scans authenticated sessions for one whose receive key
+// authenticates data as a MsgMigrate frame. Decryption uses an independent
+// AEAD instance and does not touch replay windows; the target session later
+// opens the frame normally (enforcing replay) before accepting the switch.
+func (m *Manager) findMigrationTarget(data []byte) *serverSession {
+	m.mu.Lock()
+	sessions := make([]*serverSession, 0, len(m.byID))
+	for _, s := range m.byID {
+		sessions = append(sessions, s)
+	}
+	m.mu.Unlock()
+	for _, s := range sessions {
+		s.probeMu.RLock()
+		active, prev, hasPrev := s.probeActive, s.probePrev, s.probeHasPrev
+		s.probeMu.RUnlock()
+		tag := s.tag
+		if probeMigration(active, tag, data) || (hasPrev && probeMigration(prev, tag, data)) {
+			return s
+		}
+	}
+	return nil
+}
+
+func probeMigration(key [32]byte, tag [4]byte, data []byte) bool {
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		return false
+	}
+	f, err := framing.Open(aead, data)
+	if err != nil {
+		return false
+	}
+	return f.Tag == tag && f.Type == protocol.MsgMigrate
+}
+
+// tryMigrate handles the first frame of a placeholder session: if it belongs
+// to an existing authenticated session, hand the new transport over and set up
+// a forwarding reader for subsequent frames.
+func (m *Manager) tryMigrate(from *serverSession, data []byte) (bool, error) {
+	target := m.findMigrationTarget(data)
+	if target == nil {
+		return false, nil
+	}
+	req := migrateReq{
+		t:    from.t,
+		data: append([]byte(nil), data...),
+		resp: make(chan error, 1),
+	}
+	select {
+	case target.migrateCh <- req:
+	case <-target.ctx.Done():
+		return true, errors.New("session: migration target closed")
+	case <-from.ctx.Done():
+		return true, errFatal
+	}
+	select {
+	case err := <-req.resp:
+		if err != nil {
+			return true, err
+		}
+		from.detached = true
+		// The pending slot is free as soon as the path is handed over;
+		// the placeholder's run loop now forwards frames for the target until
+		// either side closes.
+		m.remove(from)
+		forwardRecv(from.recvCh, target.recvCh, target.ctx.Done(), from.readerDone)
+		return true, nil
+	case <-target.ctx.Done():
+		return true, errors.New("session: migration target closed")
+	case <-from.ctx.Done():
+		return true, errFatal
+	}
+}
+
+// forwardRecv pipes frames from a placeholder's transport reader into the
+// migrated session's stable receive channel until either session ends or the
+// new transport's reader exits.
+func forwardRecv(src <-chan recvResult, dst chan<- recvResult, done, readerDone <-chan struct{}) {
+	for {
+		select {
+		case r := <-src:
+			if !deliverRecv(r, dst, done) {
+				return
+			}
+		case <-done:
+			return
+		case <-readerDone:
+			// The carrier's read loop ended; deliver frames that were
+			// already queued before it stopped, then return.
+			for {
+				select {
+				case r := <-src:
+					if !deliverRecv(r, dst, done) {
+						return
+					}
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func deliverRecv(r recvResult, dst chan<- recvResult, done <-chan struct{}) bool {
+	select {
+	case dst <- r:
+		return true
+	case <-done:
+		return false
+	}
+}
+
+// handleMigrate authenticates the migration frame, confirms on the new
+// transport and atomically swaps the session's transport. Keys, replay
+// windows, addresses and pending rekey state are preserved.
+func (s *serverSession) handleMigrate(req migrateReq) error {
+	if s.keys == nil || req.t == nil {
+		return errors.New("session: migration unavailable")
+	}
+	f, _, err := s.openFrame(req.data)
+	if err != nil {
+		return err
+	}
+	if f.Tag != s.tag || f.Type != protocol.MsgMigrate {
+		return errors.New("session: not a migration frame")
+	}
+	// Confirm on the new transport before closing the old one, so a failed
+	// ack leaves the existing transport usable.
+	if !s.encryptSendVia(req.t, protocol.MsgMigrateAck, nil) {
+		return errors.New("session: migration ack send failed")
+	}
+	old := s.t
+	s.t = req.t
+	if old != nil {
+		_ = old.Close()
+	}
+	s.lastRecv = time.Now()
+	s.stats.Migrations.Add(1)
+	return nil
 }
 
 func (s *serverSession) run() {
 	defer s.finish()
-	s.recvCh = make(chan recvResult, 512)
-	s.replyCh = make(chan []byte, 512)
-	go s.transportReader(s.recvCh)
+	go s.transportReader(s.t, s.recvCh, s.readerDone)
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -593,6 +775,8 @@ func (s *serverSession) run() {
 		select {
 		case <-s.ctx.Done():
 			return
+		case req := <-s.migrateCh:
+			req.resp <- s.handleMigrate(req)
 		case r := <-s.recvCh:
 		drainLoop:
 			for r := r; ; {
@@ -624,6 +808,7 @@ func (s *serverSession) run() {
 			if s.prevKeys != nil && !s.prevKeysUntil.IsZero() && time.Now().After(s.prevKeysUntil) {
 				s.prevKeys = nil
 				s.prevKeysUntil = time.Time{}
+				s.setProbe(s.keys, nil)
 			}
 		case <-decoyCh:
 			if s.keys != nil && time.Since(s.lastDataSend) >= s.mgr.cfg.Shaping.DecoyInterval {
@@ -644,7 +829,7 @@ func (s *serverSession) drainRecv(r recvResult) bool {
 	}
 	s.lastRecv = time.Now()
 	if err := s.handle(r.data); err != nil {
-		if errors.Is(err, errFatal) {
+		if errors.Is(err, errFatal) || errors.Is(err, errMigrated) {
 			releaseBuf(s.t, r.data)
 			return false
 		}
@@ -653,9 +838,10 @@ func (s *serverSession) drainRecv(r recvResult) bool {
 	return true
 }
 
-func (s *serverSession) transportReader(ch chan recvResult) {
+func (s *serverSession) transportReader(t transport.Transport, ch chan recvResult, done chan struct{}) {
+	defer close(done)
 	for {
-		b, err := s.t.Receive()
+		b, err := t.Receive()
 		if err != nil {
 			return
 		}
@@ -669,8 +855,13 @@ func (s *serverSession) transportReader(ch chan recvResult) {
 
 func (s *serverSession) finish() {
 	s.mgr.remove(s)
-	_ = s.t.Close()
+	if !s.detached && s.t != nil {
+		_ = s.t.Close()
+	}
 	s.sendCloseQuiet()
+	if s.cancel != nil {
+		s.cancel()
+	}
 	if s.mgr.cfg.Log != nil {
 		s.mgr.cfg.Log.Printf("session %d closed (%s)", s.sid, s.stats.Dump("server"))
 	}
@@ -705,6 +896,12 @@ func (s *serverSession) openFrame(data []byte) (framing.Frame, bool, error) {
 func (s *serverSession) handle(data []byte) error {
 	if s.keys == nil {
 		if s.hs == nil {
+			if handled, err := s.mgr.tryMigrate(s, data); handled {
+				if err != nil {
+					return errFatal
+				}
+				return errMigrated
+			}
 			return s.handshake1(data)
 		}
 		return s.handshake3(data)
@@ -737,7 +934,7 @@ func (s *serverSession) handle(data []byte) error {
 			s.peerCaps.Store(uint32(f.Payload[0] & protocol.SupportedCapabilities))
 		}
 		return nil
-	case protocol.MsgRekeyAck:
+	case protocol.MsgRekeyAck, protocol.MsgMigrateAck, protocol.MsgMigrate:
 		return nil
 	case protocol.MsgRekey1:
 		return s.rekey1(f.Payload)
@@ -833,6 +1030,7 @@ func (s *serverSession) handshake3(data []byte) error {
 		return errFatal // no free addresses
 	}
 	s.keys = newKeys(false, c2s, s2c)
+	s.setProbe(s.keys, nil)
 	s.hs = nil
 	s.encryptSend(protocol.MsgAssign, assignPayload(Assignment{
 		IP: s.ip, Gateway: s.mgr.gw, Prefix: s.mgr.prefix,
@@ -902,6 +1100,7 @@ func (s *serverSession) rekey3(noiseMsg []byte) error {
 	s.keys = newKeys(false, c2s, s2c)
 	s.prevKeys = old
 	s.prevKeysUntil = time.Now().Add(rekeyGracePeriod)
+	s.setProbe(s.keys, s.prevKeys)
 	s.rekeying = false
 	s.rekeyHs = nil
 	s.rekeyMsg2 = nil
@@ -1058,7 +1257,14 @@ func (s *serverSession) sendDecoy() {
 }
 
 func (s *serverSession) encryptSend(typ byte, pt []byte) bool {
-	if s.keys == nil {
+	return s.encryptSendVia(s.t, typ, pt)
+}
+
+// encryptSendVia seals one frame with the active keys and sends it on dst.
+// It is used both for normal sends (dst == s.t) and for the migration ack on
+// the incoming replacement transport before s.t is swapped.
+func (s *serverSession) encryptSendVia(dst transport.Transport, typ byte, pt []byte) bool {
+	if s.keys == nil || dst == nil {
 		return false
 	}
 	padding := s.mgr.cfg.Shaping.PaddingFor(framing.InnerHeaderLen + len(pt))
@@ -1066,7 +1272,7 @@ func (s *serverSession) encryptSend(typ byte, pt []byte) bool {
 		s.pacer.wait(s.mgr.cfg.Shaping.WireLen(framing.InnerHeaderLen + len(pt)))
 	}
 	wire, _ := s.keys.seal(s.tag, typ, pt, makePadding(padding))
-	err := s.t.Send(wire)
+	err := dst.Send(wire)
 	framing.PutWire(wire)
 	if err != nil {
 		return false

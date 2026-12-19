@@ -53,6 +53,10 @@ type Keys struct {
 	// allocate per frame. It is only valid until the next open; callers must
 	// consume the payload synchronously.
 	recvBuf []byte
+	// recvKey is an immutable copy of the receive key used by the server's
+	// migration scanner to authenticate a first frame from a new transport
+	// without touching this epoch's replay window.
+	recvKey [32]byte
 }
 
 // newKeys builds a Keys pair. c2s encrypts client->server traffic, s2c
@@ -60,22 +64,24 @@ type Keys struct {
 func newKeys(isClient bool, c2s, s2c *noise.CipherState) *Keys {
 	k := &Keys{replay: protocol.NewReplayWindow(replayWindowSize)}
 	if isClient {
-		k.sendAEAD = aeadFrom(c2s)
-		k.recvAEAD = aeadFrom(s2c)
+		k.sendAEAD, _ = aeadFrom(c2s)
+		k.recvAEAD, k.recvKey = aeadFrom(s2c)
 	} else {
-		k.sendAEAD = aeadFrom(s2c)
-		k.recvAEAD = aeadFrom(c2s)
+		k.sendAEAD, _ = aeadFrom(s2c)
+		k.recvAEAD, k.recvKey = aeadFrom(c2s)
 	}
 	return k
 }
 
-func aeadFrom(cs *noise.CipherState) cipher.AEAD {
+func aeadFrom(cs *noise.CipherState) (cipher.AEAD, [32]byte) {
 	key := cs.UnsafeKey()
+	var keyCopy [32]byte
+	copy(keyCopy[:], key[:])
 	a, err := chacha20poly1305.New(key[:])
 	if err != nil {
 		panic(err) // unreachable: key is always 32 bytes
 	}
-	return a
+	return a, keyCopy
 }
 
 // seal encrypts a message and returns the wire bytes and the sequence number

@@ -92,6 +92,26 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   MTU; every inner packet goes through the same source-address and MTU
   checks as `MsgData`. Payloads alias the reused `recvBuf`: `WalkBatch`
   calls handlers synchronously; test doubles like `fakeTUN` must copy.
+- **Migration keeps the session, and only an authenticated frame moves it.**
+  `MsgMigrate` (0x10) is sent as the first frame on a new carrier with the
+  current send keys; the server (`Manager.tryMigrate`) probes authenticated
+  sessions with immutable `recvKey` snapshots without touching replay state,
+  then the target opens the frame through the normal replay window, sends
+  `MsgMigrateAck` (0x11) on the new carrier, and only then swaps `s.t` and
+  closes the old transport. Replay of a migration frame is rejected. Keys,
+  sequence numbers, replay windows, addresses and rekey state survive; the
+  placeholder is removed from `pending` at handoff and forwards subsequent
+  frames into the target's `recvCh` until either side closes. The client
+  attempts migration only when the server advertised `CapMigration`;
+  otherwise it falls back to a full reconnect. Tests cover UDP -> raw TCP ->
+  TLS migration and replay rejection.
+- **Happy Eyeballs lives in `rotatingDialer`, not in the session layer.**
+  The primary dial starts immediately, the next candidate after
+  `happyEyeballsDelay` (250 ms) or immediately on dial error, the first
+  success wins, and lagging successful dials are closed. `reset()` restores
+  primary order after a completed handshake; migration does not reset the
+  rotation. `peerCaps` is atomic because status/tests read it while the run
+  loop writes it.
 - **Oversized packets get ICMP PTB, not silence.** `ippkt.PTB` builds
   Fragmentation Needed (IPv4, with next-hop MTU) or Packet Too Big
   (IPv6); it never answers an ICMP error with an error. The client writes

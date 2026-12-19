@@ -450,23 +450,89 @@ func clientDial(cc *config.Client, logger *log.Logger) (func() (transport.Transp
 // handshake), the next call tries the following carrier instead of
 // retrying the broken one forever. The reset callback restores the
 // primary order after a completed handshake.
+var happyEyeballsDelay = 250 * time.Millisecond
+
+type dialResult struct {
+	idx int
+	t   transport.Transport
+	err error
+}
+
 func rotatingDialer(dialers []func() (transport.Transport, error), logger *log.Logger) (func() (transport.Transport, error), func()) {
 	next := 0
 	dial := func() (transport.Transport, error) {
+		if len(dialers) == 0 {
+			return nil, errors.New("client: no transport configured")
+		}
+		start := next
+		results := make(chan dialResult, len(dialers))
+		launched, received := 0, 0
+		launch := func(offset int) {
+			i := (start + offset) % len(dialers)
+			launched++
+			go func() {
+				t, err := dialers[i]()
+				results <- dialResult{idx: i, t: t, err: err}
+			}()
+		}
+		launch(0)
+		nextToLaunch := 1
+		timer := time.NewTimer(happyEyeballsDelay)
+		defer timer.Stop()
+		timerC := timer.C
 		var lastErr error
-		for off := 0; off < len(dialers); off++ {
-			n := (next + off) % len(dialers)
-			t, err := dialers[n]()
-			if err == nil {
-				next = (n + 1) % len(dialers)
-				return t, nil
-			}
-			lastErr = err
-			if logger != nil {
-				logger.Printf("transport attempt failed: %v", err)
+		for {
+			select {
+			case r := <-results:
+				received++
+				if r.err == nil {
+					next = (r.idx + 1) % len(dialers)
+					if pending := launched - received; pending > 0 {
+						// Losers that connect later are closed so no
+						// half-open carrier is leaked.
+						go func(pending int) {
+							for i := 0; i < pending; i++ {
+								rr := <-results
+								if rr.t != nil {
+									_ = rr.t.Close()
+								}
+							}
+						}(pending)
+					}
+					return r.t, nil
+				}
+				lastErr = r.err
+				if logger != nil {
+					logger.Printf("transport attempt failed: %v", r.err)
+				}
+				if received == len(dialers) {
+					return nil, lastErr
+				}
+				if nextToLaunch < len(dialers) {
+					launch(nextToLaunch)
+					nextToLaunch++
+					if !timer.Stop() {
+						select {
+						case <-timer.C:
+						default:
+						}
+					}
+					timer.Reset(happyEyeballsDelay)
+				}
+			case <-timerC:
+				if nextToLaunch < len(dialers) {
+					launch(nextToLaunch)
+					nextToLaunch++
+					if nextToLaunch < len(dialers) {
+						timer.Reset(happyEyeballsDelay)
+					} else {
+						timerC = nil
+					}
+				} else {
+					timerC = nil
+				}
 			}
 		}
-		return nil, lastErr
 	}
 	reset := func() { next = 0 }
 	return dial, reset
