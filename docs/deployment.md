@@ -90,7 +90,35 @@ manual action.
 > both bind `:443`. The rendezvous-on-443 idea is to make UDP look like QUIC,
 > which rides UDP/443 and is broadly allowed by middleboxes.
 
-## 3. What still needs a human on a real network
+## 3. DPI desync of the tunnel's own flow
+
+Desync hides the tunnel's own TCP connection (the TLS ClientHello to the
+server), not other traffic. Two zapret generations are supported:
+legacy zapret1 (`dpi_desync`/`split_pos`/`fooling` fields) and zapret2
+(`strategy` + `lua_dir`, a `--lua-desync` profile plus the lua files it
+needs). Linux steers packets with an nftables queue to `nfqws`/`nfqws2`;
+Windows steers them with WinDivert to `winws`/`winws2`, no nftables
+involved. Desync only applies to TCP carriers (tls/raw); on the UDP
+carrier there is no tunnel TCP flow to steer.
+
+`vibe-vpn desync test -config client.yaml` tries the configured strategy
+plus built-in zapret2 presets (and the legacy fields) against the
+configured server endpoint, one TLS probe per strategy, and reports
+which profiles let the ClientHello through from the current network.
+Run it as root/Administrator — starting the zapret binary is privileged.
+Strategies rot quickly as DPI learns them, so treat the presets as
+starting points and re-run the test when a profile stops working; the
+zapret-discord-youtube project is a good place to watch current
+TSPU-effective profiles.
+
+On Windows the client can also run as a service instead of an elevated
+console: `vibe-vpn service install -config client.yaml` creates an
+auto-start LocalSystem service (with restart-on-failure), and
+`service status`/`service uninstall` manage it. The service runs the
+config given at install time; edit that file and restart the service to
+change settings. Linux keeps using the shipped systemd units.
+
+## 4. What still needs a human on a real network
 
 The configuration and unit/integration tests here prove the mechanics (server
 serves multiple transports; client fails over). They do **not** prove that a

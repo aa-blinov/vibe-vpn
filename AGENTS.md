@@ -41,7 +41,7 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 | `internal/transport/` | The `Transport` interface, plus `udp`, `tlsx`, `rawtcp` and the shared `framed` length-prefix helper. |
 | `internal/tun/` | The Linux TUN device and the Windows Wintun adapter behind one `Device` interface. |
 | `internal/routing/` | `ip`, `sysctl` and `nft` calls for addresses, routes, forwarding and NAT. |
-| `internal/desync/` | The nfqws and nftables integration for DPI desync. |
+| `internal/desync/` | Zapret DPI desync: nfqws/nfqws2 + nftables on Linux, winws/winws2 + WinDivert on Windows. |
 | `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket. |
 | `test/integration/` | The netns test and the soak test. Both are skipped unless `VPN_INTEGRATION` or `VPN_SOAK` is set. |
 | `docs/` | The protocol specification, the threat model, the deployment guide, the audit status. |
@@ -118,8 +118,11 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   fix the Dockerfile rather than moving the package.
 - **Windows never sees the POSIX signals.** `cmd/vpn/signals_windows.go`
   returns channels that never fire, so `SIGUSR1` and `SIGHUP` do nothing
-  there. The desync integration is Linux-only as well, because it drives
-  nftables.
+  there. Desync is platform-split in `internal/desync`: Linux steers via
+  an nftables queue to nfqws/nfqws2, Windows via WinDivert to
+  winws/winws2; zapret2 strategies (`strategy` + `lua_dir`) and legacy
+  zapret1 fields both work on either platform. The `service` verb is
+  Windows-only (sc.exe); Linux installs use the shipped systemd units.
 
 ## Style / safety rails
 

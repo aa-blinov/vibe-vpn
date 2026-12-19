@@ -117,9 +117,14 @@ same session layer and the same three carriers.
 - **Reports.** A statistics line every `stats_interval` seconds, a snapshot
   on `SIGUSR1`, a peer-allowlist reload on the server's `SIGHUP`, and a
   Prometheus endpoint on `/metrics` bound to a loopback address.
-- **Desyncs DPI on the client.** The client can install an nftables queue
-  rule for its own TCP flow and run `nfqws` from zapret against it, so the
-  connection to the server is harder for a passive inspector to recognise.
+- **Desyncs DPI on the client.** The client steers its own TCP flow
+  through zapret — an nftables queue to `nfqws`/`nfqws2` on Linux,
+  WinDivert to `winws`/`winws2` on Windows — with legacy zapret1 modes
+  or zapret2 `--lua-desync` strategy profiles, so the connection to the
+  server is harder for a passive inspector to recognise.
+  `vibe-vpn desync test` tries strategy presets against the configured
+  server endpoint, and `vibe-vpn service install` runs the Windows
+  client as a service instead of an elevated console.
 
 ## How it works
 
@@ -223,7 +228,8 @@ examples in `configs/` carry every key with a comment.
 | `tls.ca` | none | The PEM bundle the server certificate is checked against. |
 | `tls.insecure` | `false` | Skip certificate verification. |
 | `tls.fingerprint` | `chrome` | `chrome`, `firefox` or `legacy`. |
-| `desync.enabled`, `desync.nfqws`, `desync.dpi_desync`, `desync.split_pos`, `desync.fooling` | off, `/usr/local/bin/nfqws`, `split2`, `2`, none | The nfqws desync policy for the tunnel's own TCP flow. |
+| `desync.enabled`, `desync.nfqws`, `desync.dpi_desync`, `desync.split_pos`, `desync.fooling` | off, `/usr/local/bin/nfqws`, `split2`, `2`, none | Legacy zapret1 desync policy for the tunnel's own TCP flow. |
+| `desync.strategy`, `desync.lua_dir` | empty | Zapret2 `--lua-desync` profile (e.g. `multisplit:pos=1`) and the directory holding `zapret-lib.lua`/`zapret-antidpi.lua`. When set, overrides the legacy fields on Linux (`nfqws2`) and Windows (`winws2`). |
 
 | Key | Default | What it does |
 | --- | --- | --- |

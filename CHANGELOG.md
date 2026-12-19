@@ -15,7 +15,21 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
-- Nothing yet.
+- Windows DPI desync via winws/winws2 and the WinDivert driver. The
+  desync integration was Linux-only (nftables queue) before; on Windows
+  the client now steers its own TCP flow through zapret the same way.
+- Zapret2 desync strategies on both platforms: set `desync.strategy` to
+  a `--lua-desync` profile (presets such as `multisplit:pos=1` with
+  optional seqovl blob patterns) and `desync.lua_dir` to the directory
+  holding `zapret-lib.lua`/`zapret-antidpi.lua`. Legacy zapret1 fields
+  keep working and are overridden when a strategy is set.
+- `vibe-vpn desync test`: tries the configured strategy, built-in
+  zapret2 presets, and the legacy fields against the configured server
+  endpoint (one real TLS probe per strategy) and reports which profiles
+  let the ClientHello through from the current network.
+- `vibe-vpn service install|uninstall|status` on Windows: runs the
+  client as an auto-start LocalSystem service with restart-on-failure,
+  instead of a permanently open elevated console.
 
 ### Fixed
 
