@@ -28,6 +28,9 @@ server:
   # Max concurrent clients (default 1024). Clamped to the subnet capacity
   # at startup (a /24 holds 253 clients; the default /16 far exceeds 1024).
   max_sessions: 1024
+  # Unauthenticated handshakes are bounded separately (default 2048, max 64
+  # per source IP); they never consume max_sessions slots or tunnel addresses.
+  # max_pending_handshakes: 2048
   stats_interval: 15
   # Prometheus metrics endpoint (loopback; empty disables).
   # metrics: 127.0.0.1:9090

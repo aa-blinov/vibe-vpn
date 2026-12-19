@@ -133,17 +133,18 @@ func runServer(args []string) error {
 	}
 
 	mgr, err := session.NewManager(session.ServerConfig{
-		Keypair:          kp,
-		Subnet:           subnet,
-		Subnet6:          subnet6,
-		MTU:              sc.MTU,
-		Keepalive:        time.Duration(sc.Keepalive) * time.Second,
-		SessionTimeout:   time.Duration(sc.SessionTimeout) * time.Second,
-		HandshakeTimeout: time.Duration(config.DefaultHandshakeTimeout) * time.Second,
-		Peers:            peers,
-		MaxSessions:      sc.MaxSessions,
-		Shaping:          shaping(sc.Shaping),
-		Log:              logger,
+		Keypair:              kp,
+		Subnet:               subnet,
+		Subnet6:              subnet6,
+		MTU:                  sc.MTU,
+		Keepalive:            time.Duration(sc.Keepalive) * time.Second,
+		SessionTimeout:       time.Duration(sc.SessionTimeout) * time.Second,
+		HandshakeTimeout:     time.Duration(config.DefaultHandshakeTimeout) * time.Second,
+		Peers:                peers,
+		MaxSessions:          sc.MaxSessions,
+		MaxPendingHandshakes: sc.MaxPendingHandshakes,
+		Shaping:              shaping(sc.Shaping),
+		Log:                  logger,
 	})
 	if err != nil {
 		return err
@@ -172,8 +173,8 @@ func runServer(args []string) error {
 		ctlSrv, err = ctl.Serve(sc.Ctl, func() string {
 			st := mgr.Stats()
 			txp, txb, rxp, rxb := mgr.Traffic()
-			return fmt.Sprintf("sessions=%d handshakes=%d dropped=%d tx=%d/%d rx=%d/%d",
-				st.Sessions.Load(), st.Handshakes.Load(), st.Dropped.Load(), txp, txb, rxp, rxb)
+			return fmt.Sprintf("sessions=%d pending=%d handshakes=%d dropped=%d tx=%d/%d rx=%d/%d",
+				st.Sessions.Load(), mgr.Pending(), st.Handshakes.Load(), st.Dropped.Load(), txp, txb, rxp, rxb)
 		}, stop)
 		if err != nil {
 			return err
@@ -189,13 +190,14 @@ func runServer(args []string) error {
 			st := mgr.Stats()
 			txp, txb, rxp, rxb := mgr.Traffic()
 			return map[string]float64{
-				"vibe_sessions":         float64(st.Sessions.Load()),
-				"vibe_handshakes_total": float64(st.Handshakes.Load()),
-				"vibe_dropped_total":    float64(st.Dropped.Load()),
-				"vibe_tx_packets":       float64(txp),
-				"vibe_tx_bytes":         float64(txb),
-				"vibe_rx_packets":       float64(rxp),
-				"vibe_rx_bytes":         float64(rxb),
+				"vibe_sessions":           float64(st.Sessions.Load()),
+				"vibe_pending_handshakes": float64(mgr.Pending()),
+				"vibe_handshakes_total":   float64(st.Handshakes.Load()),
+				"vibe_dropped_total":      float64(st.Dropped.Load()),
+				"vibe_tx_packets":         float64(txp),
+				"vibe_tx_bytes":           float64(txb),
+				"vibe_rx_packets":         float64(rxp),
+				"vibe_rx_bytes":           float64(rxb),
 			}
 		})
 		if err != nil {

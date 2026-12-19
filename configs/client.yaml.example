@@ -44,6 +44,7 @@ client:
     # rand_max: 128   # random padding up to this many bytes (random)
     decoy_interval_s: 2   # cover traffic, fired at randomized intervals
     jitter_max_ms: 20
+    # pacing_mbps: 0      # token-bucket pacing of outbound data frames (0 = off)
   # Optional TLS transport. The server address must point at the TLS port.
   # tls:
   #   server_name: vpn.example.com   # SNI + certificate name

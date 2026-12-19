@@ -4,7 +4,8 @@ import "testing"
 
 func TestTypeConstants(t *testing.T) {
 	types := []byte{MsgHandshake1, MsgHandshake2, MsgHandshake3, MsgData,
-		MsgKeepalive, MsgClose, MsgRekey1, MsgRekey2, MsgRekey3, MsgAssign, MsgDecoy}
+		MsgKeepalive, MsgClose, MsgRekey1, MsgRekey2, MsgRekey3, MsgAssign, MsgDecoy,
+		MsgCookie, MsgRekeyAck, MsgCapabilities, MsgDataBatch}
 	seen := make(map[byte]bool)
 	for _, tp := range types {
 		if tp == 0 || seen[tp] {
@@ -31,7 +32,7 @@ func TestIsHandshake(t *testing.T) {
 }
 
 func TestIsRekey(t *testing.T) {
-	for _, tp := range []byte{MsgRekey1, MsgRekey2, MsgRekey3} {
+	for _, tp := range []byte{MsgRekey1, MsgRekey2, MsgRekey3, MsgRekeyAck} {
 		if !IsRekey(tp) {
 			t.Fatalf("type %d should be a rekey message", tp)
 		}

@@ -103,28 +103,31 @@ type ClientTLS struct {
 
 // Server is the server side configuration.
 type Server struct {
-	Listen              string     `yaml:"listen"`
-	Transport           string     `yaml:"transport,omitempty"` // udp | tls | raw
-	PrivateKey          string     `yaml:"private_key"`
-	PrivateKeyEncrypted string     `yaml:"private_key_encrypted,omitempty"` // passphrase-protected key blob
-	Interface           string     `yaml:"interface"`
-	Subnet              string     `yaml:"subnet"`
-	Subnet6             string     `yaml:"subnet6,omitempty"` // optional IPv6 ULA subnet for dual-stack tunnels (e.g. fd00:77::/64); empty disables IPv6
-	DNS                 string     `yaml:"dns,omitempty"`     // upstream resolver host:port; when set, the server answers DNS on the tunnel gateway :53
-	OutboundInterface   string     `yaml:"outbound_interface,omitempty"`
-	NAT                 bool       `yaml:"nat"`
-	Peers               []string   `yaml:"peers,omitempty"`
-	MTU                 int        `yaml:"mtu"`
-	Keepalive           int        `yaml:"keepalive_interval,omitempty"`
-	SessionTimeout      int        `yaml:"session_timeout,omitempty"`
-	Metrics             string     `yaml:"metrics,omitempty"`      // loopback address for /metrics
-	Ctl                 string     `yaml:"ctl,omitempty"`          // unix socket path for `vibe-vpn status`
-	MaxSessions         int        `yaml:"max_sessions,omitempty"` // max concurrent clients (default 1024)
-	TLS                 *ServerTLS `yaml:"tls,omitempty"`
-	Raw                 *ServerRaw `yaml:"raw,omitempty"` // optional obfs4-style TCP black hole
-	Shaping             Shaping    `yaml:"shaping,omitempty"`
-	Debug               string     `yaml:"debug,omitempty"`
-	StatsInterval       int        `yaml:"stats_interval,omitempty"`
+	Listen              string   `yaml:"listen"`
+	Transport           string   `yaml:"transport,omitempty"` // udp | tls | raw
+	PrivateKey          string   `yaml:"private_key"`
+	PrivateKeyEncrypted string   `yaml:"private_key_encrypted,omitempty"` // passphrase-protected key blob
+	Interface           string   `yaml:"interface"`
+	Subnet              string   `yaml:"subnet"`
+	Subnet6             string   `yaml:"subnet6,omitempty"` // optional IPv6 ULA subnet for dual-stack tunnels (e.g. fd00:77::/64); empty disables IPv6
+	DNS                 string   `yaml:"dns,omitempty"`     // upstream resolver host:port; when set, the server answers DNS on the tunnel gateway :53
+	OutboundInterface   string   `yaml:"outbound_interface,omitempty"`
+	NAT                 bool     `yaml:"nat"`
+	Peers               []string `yaml:"peers,omitempty"`
+	MTU                 int      `yaml:"mtu"`
+	Keepalive           int      `yaml:"keepalive_interval,omitempty"`
+	SessionTimeout      int      `yaml:"session_timeout,omitempty"`
+	Metrics             string   `yaml:"metrics,omitempty"`      // loopback address for /metrics
+	Ctl                 string   `yaml:"ctl,omitempty"`          // unix socket path for `vibe-vpn status`
+	MaxSessions         int      `yaml:"max_sessions,omitempty"` // max concurrent clients (default 1024)
+	// MaxPendingHandshakes caps unauthenticated handshakes (default 2048);
+	// pending handshakes do not consume MaxSessions or tunnel addresses.
+	MaxPendingHandshakes int        `yaml:"max_pending_handshakes,omitempty"`
+	TLS                  *ServerTLS `yaml:"tls,omitempty"`
+	Raw                  *ServerRaw `yaml:"raw,omitempty"` // optional obfs4-style TCP black hole
+	Shaping              Shaping    `yaml:"shaping,omitempty"`
+	Debug                string     `yaml:"debug,omitempty"`
+	StatsInterval        int        `yaml:"stats_interval,omitempty"`
 }
 
 // ServerRaw configures the optional bare-TCP (obfs4-style) listener. When
@@ -154,6 +157,9 @@ type Shaping struct {
 	RandMax        int    `yaml:"rand_max,omitempty"`
 	DecoyIntervalS int    `yaml:"decoy_interval_s,omitempty"`
 	JitterMaxMs    int    `yaml:"jitter_max_ms,omitempty"`
+	// PacingMbps caps outbound tunnel data with a token bucket (0 = off).
+	// It smooths bursts on links where large UDP bursts get dropped.
+	PacingMbps int `yaml:"pacing_mbps,omitempty"`
 }
 
 // File is the top-level configuration document.
@@ -240,6 +246,9 @@ func (s *Server) ApplyDefaults() {
 	}
 	if s.MaxSessions == 0 {
 		s.MaxSessions = session.DefaultMaxSessions
+	}
+	if s.MaxPendingHandshakes == 0 {
+		s.MaxPendingHandshakes = session.DefaultMaxPendingHandshakes
 	}
 }
 
@@ -330,6 +339,9 @@ func (s *Server) Validate() error {
 	if s.MaxSessions < 0 {
 		return fmt.Errorf("server: max_sessions %d must be non-negative", s.MaxSessions)
 	}
+	if s.MaxPendingHandshakes < 0 {
+		return fmt.Errorf("server: max_pending_handshakes %d must be non-negative", s.MaxPendingHandshakes)
+	}
 	if s.TLS != nil {
 		if s.TLS.Listen == "" || s.TLS.Cert == "" || s.TLS.Key == "" {
 			return errors.New("server: tls requires listen, cert and key")
@@ -411,6 +423,9 @@ func (s *Shaping) Validate() error {
 	}
 	if s.Padding == "bucket" && s.Bucket <= 0 {
 		return errors.New("shaping: bucket mode requires bucket > 0")
+	}
+	if s.PacingMbps < 0 {
+		return fmt.Errorf("shaping: pacing_mbps must not be negative")
 	}
 	if s.Padding == "random" && s.RandMax < 0 {
 		return errors.New("shaping: rand_max must be >= 0")

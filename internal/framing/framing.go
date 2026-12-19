@@ -139,6 +139,10 @@ type Shaping struct {
 	DecoyInterval time.Duration
 	// Jitter is the maximum random delay added before sending a frame.
 	Jitter time.Duration
+	// PacingBytesPerSec enables a token-bucket pacer on outbound data
+	// frames (0 disables it). It smooths bursts to avoid outer UDP buffer
+	// drops on constrained paths.
+	PacingBytesPerSec int64
 }
 
 // PaddingFor returns how many padding bytes to append to an inner plaintext

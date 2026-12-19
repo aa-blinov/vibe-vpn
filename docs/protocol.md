@@ -6,9 +6,10 @@ vibe-vpn precisely enough that a reviewer can check the implementation
 states the security properties the protocol claims, the invariants it relies
 on, and the points that deserve scrutiny.
 
-Version: 0.2 (as implemented; assign frame v2 adds IPv6 addressing, v1
-IPv4-only assignments are still accepted by clients). Review status:
-pending external review.
+Version: 0.3 (as implemented; assign frame v2 adds IPv6 addressing, v1
+IPv4-only assignments are still accepted by clients; adds capability
+negotiation, batched data frames and confirmed rekey with overlapping key
+epochs). Review status: pending external review.
 
 ## 1. Notation and scope
 
@@ -93,13 +94,36 @@ The ciphertext is over the inner plaintext:
 | 0x09  | rekey3     | client→server | AEAD frame  |
 | 0x0A  | assign     | server→client | AEAD frame  |
 | 0x0B  | decoy      | both         | AEAD frame  |
+| 0x0C  | cookie     | server→client | raw 48 bytes (32-byte cookie + filler) |
+| 0x0D  | rekey-ack  | server→client | AEAD frame, sealed with the new epoch |
+| 0x0E  | capabilities | both       | AEAD frame, payload `[flags:1]` |
+| 0x0F  | data-batch | both         | AEAD frame, repeated `[len:2][IP packet]` |
 
-Payloads: `data` = an IPv4 or IPv6 packet; `keepalive` = 8-byte monotonic
+Payloads: `data` = one IPv4 or IPv6 packet (≤ MTU); `data-batch` = one or
+more non-empty IP packets each prefixed with a 2-byte big-endian length,
+total payload ≤ MTU, at most 64 entries; `keepalive` = 8-byte monotonic
 cookie; `assign` v2 = `[prefix4:1][client IP4:4][gateway IP4:4][prefix6:1]
 [client IP6:16][gateway IP6:16]` (IPv6 fields zero when disabled; the v1
 form is the first 9 bytes); `rekey*` = raw Noise message; `decoy`/`close` =
-arbitrary bytes. The server verifies the source address of every `data`
-packet against the address(es) assigned to that session, in both families.
+arbitrary bytes; `capabilities` bit 0 (`0x01`) = `data-batch` support.
+The server verifies the source address of every data packet (including
+every packet inside `data-batch`) against the address(es) assigned to that
+session, in both families.
+
+### 3.4 Capability negotiation
+
+After the handshake, the server sends `capabilities` immediately after
+`assign`, and the client sends its own `capabilities` right after it
+receives `assign`. Both sides enable a feature only when the peer's
+bitmask carries the matching bit. Unknown message types are ignored, so an
+older peer never receives a `data-batch` frame, and a newer client talking
+to an older server simply keeps sending single `data` frames. Capabilities
+are per-session state and reset on reconnect.
+
+`data-batch` amortises one 12-byte nonce, 16-byte AEAD tag and 11-byte inner
+header across several small IP packets. A sender packs queued packets until
+adding the next would exceed the tunnel MTU or the 64-entry cap; a batch
+with one packet is always sent as plain `data`.
 
 ## 4. Handshake
 
@@ -144,15 +168,36 @@ C -> S: s, se        (payload: empty)   -> Split()
 - **IV4 (rekey authentication):** rekey messages are AEAD frames authenticated
   by the current keys, and the rekeyed peer's static key must match the
   original session peer.
+- **IV5 (epoch overlap):** after a rekey the previous receive epoch is
+  accepted for a bounded grace period (15 s) so frames reordered across the
+  switch still authenticate; each epoch has its own replay window. The
+  epoch is dropped after the grace period.
 
 ## 6. Rekey
 
 The client initiates a fresh Noise XK handshake inside the session when the
-send counter exceeds the configured threshold or after
-`rekey_after_seconds`. Rekey messages are AEAD frames (`rekey1..3`); on
-completion both sides atomically swap to new keys and reset counters, and the
-server verifies the peer's static key (IV4). This provides forward secrecy
-across rekeys.
+send counter exceeds the configured threshold, or after `rekey_after_seconds`
+randomised by ±20% so rotation is not a periodic fingerprint. Rekey messages
+are AEAD frames (`rekey1..3`) sealed under the current keys. Ordinary data,
+keepalives and decoys keep flowing under those keys for the whole exchange:
+nothing is paused or dropped while a rekey is in flight.
+
+1. Client sends `rekey1`, retransmitting it every 500 ms until `rekey2`
+   arrives (a duplicate is answered with the cached `rekey2`).
+2. Server answers `rekey2`; client derives the next epoch, sends `rekey3`,
+   and keeps the new keys as *pending* while still sending with the old
+   epoch.
+3. Server verifies the peer's static key (IV4), installs the new epoch as
+   active, keeps the old receive epoch for the grace period, and immediately
+   sends `rekey-ack` sealed with the new epoch. Data inside `rekey3` is
+   answered with an ack again if the client retransmits.
+4. On the first frame that authenticates under the pending epoch the client
+   promotes it to active, moves the old epoch to the receive-only grace
+   slot, and resets the rekey timer. If no confirmation arrives within 10 s
+   the client reconnects instead of letting the epochs diverge.
+
+This provides forward secrecy across rekeys and preserves traffic during key
+rotation.
 
 ## 7. Keepalive, timeout, reconnect
 
@@ -189,9 +234,13 @@ The protocol does **not** claim:
 - **Availability** beyond bounded effort: the handshake cookie (a 32-byte
   token bound to the client address and an hour window, demanded after 20
   handshakes from one address in 10 seconds and appended to message 1, which
-  grows it from 52 to 84 bytes) raises the cost of spoofed-source floods, but
-  a flood still consumes session slots until the handshake timeout or
-  `MaxSessions` is reached.
+  grows it from 52 to 84 bytes) raises the cost of spoofed-source floods.
+  Unauthenticated handshakes are bounded separately from real sessions: they
+  consume only a pending slot (default `max_pending_handshakes` 2048, at most
+  64 per source address), never a `MaxSessions` slot or a tunnel address, and
+  are reclaimed on timeout. A flood can still exhaust the pending pool for the
+  handshake timeout, which is bounded effort rather than full statelessness
+  for the very first datagram.
 - **Key-at-rest protection** unless `keygen -encrypt` is used (scrypt +
   ChaCha20-Poly1305).
 
@@ -208,3 +257,9 @@ The protocol does **not** claim:
   the same keys.
 - The `web` padding distribution and decoy scheduler: confirm they do not
   leak information through padding or timing in a way that contradicts C1/C6.
+- Key-epoch overlap (IV5) and rekey confirmation: verify the grace window,
+  retransmission idempotence and that no frame can authenticate under a
+  wrong epoch or advance the replay window twice.
+- `data-batch` validation: rejected on truncated entries, trailing bytes,
+  zero-length packets and entry counts above 64; every contained packet is
+  subject to the same source-address and MTU checks as `data`.

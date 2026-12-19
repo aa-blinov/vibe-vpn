@@ -84,7 +84,10 @@ func (f *fakeTUN) ReadPacket() ([]byte, error) {
 }
 
 func (f *fakeTUN) WritePacket(b []byte) error {
-	f.out <- b // blocking: gives the reader backpressure instead of dropping
+	// Copy: the session layer only guarantees the payload until the next
+	// frame is opened (it aliases a reused decrypt buffer); a real TUN
+	// write consumes the bytes synchronously.
+	f.out <- append([]byte(nil), b...) // blocking: backpressure instead of dropping
 	return nil
 }
 
@@ -347,24 +350,44 @@ func TestRekey(t *testing.T) {
 	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
 	client, ctun, assigned := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{
 		RekeyAfterPackets: 4,
+		Keepalive:         40 * time.Millisecond,
+		SessionTimeout:    5 * time.Second,
 	})
 	clientIP := waitAssigned(t, assigned)
 
-	// Drive enough traffic to cross the rekey threshold. Data is deliberately
-	// paused while the rekey handshake runs, so some of these packets may be
-	// dropped; that is expected behaviour.
-	for i := 0; i < 12; i++ {
-		injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte{byte(i)})
-		time.Sleep(50 * time.Millisecond)
+	// Send traffic continuously across the rekey. With data blocked while
+	// rekeying, some of these packets would be dropped; the two key epochs
+	// must deliver every one of them.
+	const total = 30
+	go func() {
+		for i := 0; i < total; i++ {
+			injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte{byte(i)})
+			time.Sleep(15 * time.Millisecond)
+		}
+	}()
+	seen := make(map[byte]bool)
+	deadline := time.After(8 * time.Second)
+	for len(seen) < total {
+		select {
+		case pkt := <-srv.tun.out:
+			if len(pkt) != 21 {
+				t.Fatalf("unexpected packet size %d", len(pkt))
+			}
+			seen[pkt[20]] = true
+		case <-deadline:
+			t.Fatalf("received %d/%d packets while rekeying", len(seen), total)
+		}
 	}
-
 	waitFor(t, "rekey to complete", func() bool {
 		return client.Stats().Rekeys.Load() >= 1
 	})
-
-	// Drain whatever arrived during the rekey pause.
-	for len(srv.tun.out) > 0 {
-		<-srv.tun.out
+	if dropped := client.Stats().PacketsDropped.Load(); dropped != 0 {
+		t.Fatalf("client dropped %d packets during rekey", dropped)
+	}
+	if opens := client.Stats().PrevKeyOpens.Load(); opens == 0 {
+		// Not strictly guaranteed on loopback ordering, but usually some
+		// frame from the old epoch crosses the switch.
+		t.Logf("no previous-epoch opens observed")
 	}
 
 	// Data still flows after the rekey, in both directions.

@@ -19,12 +19,13 @@ import (
 // shaping converts the YAML shaping section into the framing policy.
 func shaping(c config.Shaping) framing.Shaping {
 	return framing.Shaping{
-		Padding:       c.Padding,
-		PadTo:         c.PadTo,
-		Bucket:        c.Bucket,
-		RandMax:       c.RandMax,
-		DecoyInterval: time.Duration(c.DecoyIntervalS) * time.Second,
-		Jitter:        time.Duration(c.JitterMaxMs) * time.Millisecond,
+		Padding:           c.Padding,
+		PadTo:             c.PadTo,
+		Bucket:            c.Bucket,
+		RandMax:           c.RandMax,
+		DecoyInterval:     time.Duration(c.DecoyIntervalS) * time.Second,
+		Jitter:            time.Duration(c.JitterMaxMs) * time.Millisecond,
+		PacingBytesPerSec: int64(c.PacingMbps) * 1_000_000 / 8,
 	}
 }
 

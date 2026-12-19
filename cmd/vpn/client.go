@@ -157,7 +157,7 @@ func runClientCtx(parentCtx context.Context, args []string) error {
 	}
 
 	shp := shaping(cc.Shaping)
-	dial, err := clientDial(cc, logger)
+	dial, onConnected, err := clientDial(cc, logger)
 	if err != nil {
 		return err
 	}
@@ -181,6 +181,7 @@ func runClientCtx(parentCtx context.Context, args []string) error {
 		Shaping:           shp,
 		Pcap:              pcapWriter,
 		Log:               logger,
+		OnConnected:       onConnected,
 	})
 
 	// Control context; cancelling it (parent shutdown, or a ctl "stop"
@@ -207,15 +208,19 @@ func runClientCtx(parentCtx context.Context, args []string) error {
 		metricsSrv, err = metrics.Serve(cc.Metrics, func() map[string]float64 {
 			st := client.Stats()
 			m := map[string]float64{
-				"vibe_tx_packets":       float64(st.PacketsSent.Load()),
-				"vibe_tx_bytes":         float64(st.BytesSent.Load()),
-				"vibe_rx_packets":       float64(st.PacketsReceived.Load()),
-				"vibe_rx_bytes":         float64(st.BytesReceived.Load()),
-				"vibe_dropped_total":    float64(st.PacketsDropped.Load()),
-				"vibe_reconnects_total": float64(st.Reconnects.Load()),
-				"vibe_rekeys_total":     float64(st.Rekeys.Load()),
-				"vibe_loss_total":       float64(st.LossTotal.Load()),
-				"vibe_rtt_seconds":      st.RTT().Seconds(),
+				"vibe_tx_packets":             float64(st.PacketsSent.Load()),
+				"vibe_tx_bytes":               float64(st.BytesSent.Load()),
+				"vibe_rx_packets":             float64(st.PacketsReceived.Load()),
+				"vibe_rx_bytes":               float64(st.BytesReceived.Load()),
+				"vibe_dropped_total":          float64(st.PacketsDropped.Load()),
+				"vibe_reconnects_total":       float64(st.Reconnects.Load()),
+				"vibe_rekeys_total":           float64(st.Rekeys.Load()),
+				"vibe_loss_total":             float64(st.LossTotal.Load()),
+				"vibe_rtt_seconds":            st.RTT().Seconds(),
+				"vibe_prev_key_opens_total":   float64(st.PrevKeyOpens.Load()),
+				"vibe_batches_sent_total":     float64(st.BatchesSent.Load()),
+				"vibe_batches_received_total": float64(st.BatchesReceived.Load()),
+				"vibe_ptb_sent_total":         float64(st.PTBSent.Load()),
 			}
 			// Cumulative RTT histogram (Prometheus buckets).
 			buckets := st.RTTBuckets()
@@ -395,7 +400,7 @@ func udpAddr(cc *config.Client) string {
 	return cc.Server
 }
 
-func clientDial(cc *config.Client, logger *log.Logger) (func() (transport.Transport, error), error) {
+func clientDial(cc *config.Client, logger *log.Logger) (func() (transport.Transport, error), func(), error) {
 	var dialers []func() (transport.Transport, error)
 
 	want := func(name string) bool {
@@ -410,7 +415,7 @@ func clientDial(cc *config.Client, logger *log.Logger) (func() (transport.Transp
 	if want("tls") {
 		d, err := tlsDialer(cc, logger)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		dialers = append(dialers, d)
 	}
@@ -431,21 +436,40 @@ func clientDial(cc *config.Client, logger *log.Logger) (func() (transport.Transp
 		}
 	}
 	if len(dialers) == 0 {
-		return nil, fmt.Errorf("client: no transport configured (set tls, raw_server or server)")
+		return nil, nil, fmt.Errorf("client: no transport configured (set tls, raw_server or server)")
 	}
 
-	return func() (transport.Transport, error) {
+	dial, reset := rotatingDialer(dialers, logger)
+	return dial, reset, nil
+}
+
+// rotatingDialer returns a dial function that tries the configured
+// transports in order, but advances the starting point after each
+// connection it hands out. If a dial succeeds and the subsequent session
+// handshake fails (a middlebox may allow TCP connect yet block the TLS
+// handshake), the next call tries the following carrier instead of
+// retrying the broken one forever. The reset callback restores the
+// primary order after a completed handshake.
+func rotatingDialer(dialers []func() (transport.Transport, error), logger *log.Logger) (func() (transport.Transport, error), func()) {
+	next := 0
+	dial := func() (transport.Transport, error) {
 		var lastErr error
-		for _, d := range dialers {
-			t, err := d()
+		for off := 0; off < len(dialers); off++ {
+			n := (next + off) % len(dialers)
+			t, err := dialers[n]()
 			if err == nil {
+				next = (n + 1) % len(dialers)
 				return t, nil
 			}
 			lastErr = err
-			logger.Printf("transport attempt failed: %v", err)
+			if logger != nil {
+				logger.Printf("transport attempt failed: %v", err)
+			}
 		}
 		return nil, lastErr
-	}, nil
+	}
+	reset := func() { next = 0 }
+	return dial, reset
 }
 
 // tlsDialer builds the TLS transport dialer for the client.

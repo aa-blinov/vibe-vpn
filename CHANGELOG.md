@@ -38,6 +38,29 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 - Native desktop clients: WPF for Windows (`clients/windows`) and GTK4
   for Linux (`clients/linux`), both driving the same CLI verbs and ctl
   socket. CI builds the GTK client and smoke-runs it under Xvfb.
+- Lossless rekey: overlapping key epochs (client active/pending/previous,
+  server active/previous), `rekey-ack` sealed with the new epoch, 500 ms
+  retransmission of unanswered steps, 15 s previous-epoch receive grace,
+  ±20 % jitter on the time-based trigger, and reconnect if confirmation
+  is missing for 10 s. Data, keepalives and decoys continue during rekey.
+- Negotiated `data-batch` frames: when both peers advertise `CapBatching`
+  via `MsgCapabilities`, queued packets up to the tunnel MTU are packed
+  into one AEAD frame (saving nonce/tag/header per extra packet). Older
+  peers ignore unknown types and never receive a batch.
+- Optional token-bucket pacing (`shaping.pacing_mbps`, default off) for
+  outbound data frames.
+- ICMP PTB synthesis: oversized tunnel packets generate Fragmentation
+  Needed (IPv4) or Packet Too Big (IPv6) replies quoting the offending
+  packet and carrying the tunnel MTU, instead of being silently dropped.
+- Pending-handshake pool: unauthenticated sessions are capped by
+  `max_pending_handshakes` (default 2048, 64 per source IP), never consume
+  `max_sessions` slots or addresses, and are promoted only after Noise
+  authentication in `handshake3`.
+- Transport failover rotation: if a carrier connects but its session
+  handshake fails, the next reconnect tries the following carrier; a
+  completed handshake restores the primary order.
+- New observability: `prev_key_open`, `batches_tx/rx`, `ptb` counters in
+  status lines and Prometheus metrics, plus `pending=` / `vibe_pending_handshakes`.
 
 ### Fixed
 

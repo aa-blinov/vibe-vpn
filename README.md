@@ -93,24 +93,35 @@ same session layer and the same three carriers.
 - **Rejects replays and out-of-order frames.** The receiver keeps an
   RFC 6479-style sliding window of 2048 sequence numbers, and advances it
   only after a frame authenticates.
-- **Rotates the keys.** After a configured number of packets or seconds, the
-  client runs a fresh Noise handshake inside the live session and both sides
-  swap to the new keys and a new sequence space.
+- **Rotates the keys without dropping traffic.** After a configured number
+  of packets or seconds (jittered ±20%), the client runs a fresh Noise
+  handshake inside the live session. Data keeps flowing under the old keys
+  until the server confirms the new epoch; the previous epoch remains
+  accepted for a 15 s grace period so frames reordered across the switch
+  still authenticate, then both sides use the new keys and sequence space.
 - **Recovers on its own.** A session with no traffic for `session_timeout`
   seconds is closed, the client reconnects, and a client that comes back
   with the same static key gets its previous address back.
 - **Shapes the traffic.** Padding policies (`none`, `pad`, `bucket`,
-  `random`, `web`), a random delay before each send, and encrypted cover
-  frames when the sender is idle. The `web` policy samples wire sizes from
-  the distribution of real TLS records.
+  `random`, `web`), a random delay before each send, encrypted cover
+  frames when the sender is idle, and optional token-bucket pacing
+  (`pacing_mbps`). Small queued packets are packed into one authenticated
+  `data-batch` frame when both peers advertise the capability (negotiated
+  after the handshake; older peers never receive a batch). The `web` policy
+  samples wire sizes from the distribution of real TLS records.
+- **Explains oversized packets.** Interface MTU is applied to both IPv4 and
+  IPv6; a packet too large for the tunnel gets an ICMP Fragmentation Needed
+  (IPv4) or Packet Too Big (IPv6) reply carrying the tunnel MTU instead of
+  being silently dropped.
 - **Carries the tunnel over UDP, TLS or bare TCP.** The TLS carrier imitates
   a browser ClientHello through uTLS and answers probes with a real HTTP
   response. The raw carrier has no banner, no ALPN and no handshake of its
   own, and the server closes a connection whose Noise handshake never
   completes.
 - **Falls back between carriers.** The client tries its configured
-  transports in order on every reconnect, so a blocked primary is followed by
-  the next one without operator action.
+  transports in order on every reconnect and, if a carrier connects but its
+  handshake fails, rotates to the next one instead of retrying the broken
+  primary forever; a completed handshake restores the primary order.
 - **Runs as a service.** `vibe-vpn quick up|down|status` manages the client
   as a background daemon, systemd units ship for both roles, and
   `vibe-vpn status` reads a running daemon through a control socket.
@@ -249,7 +260,8 @@ examples in `configs/` carry every key with a comment.
 | `outbound_interface` | `eth0` | The interface the NAT rule sends traffic out of. |
 | `nat` | `false` | Install the nftables masquerade. The generated `server.yaml` sets it to `true`. |
 | `peers` | empty | Client public keys allowed to connect. Empty allows any client that holds the server key. |
-| `max_sessions` | `1024` | Concurrent sessions. A `/24` subnet holds 253 addresses, so a `/16` is needed for 1024. |
+| `max_sessions` | `1024` | Concurrent authenticated sessions. A `/24` subnet holds 253 addresses, so a `/16` is needed for 1024. Unauthenticated handshakes are bounded separately and never consume these slots or addresses. |
+| `max_pending_handshakes` | `2048` | Cap on unauthenticated pending handshakes (at most 64 per source address); reaped on the handshake timeout. |
 | `mtu` | `1280` | Tunnel MTU. |
 | `keepalive_interval` | `20` | Seconds between keepalives. |
 | `session_timeout` | `300` | Seconds of silence before a session is dropped. |
@@ -269,6 +281,7 @@ its own sends:
 | `rand_max` | none | The padding ceiling for `random`. |
 | `decoy_interval_s` | `0` | How long the sender may stay silent before it emits a cover frame. |
 | `jitter_max_ms` | `0` | The largest random delay added before a send. |
+| `pacing_mbps` | `0` | Token-bucket cap on outbound data frames in Mbit/s; 0 disables pacing. |
 
 ## Development
 

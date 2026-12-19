@@ -13,19 +13,33 @@ import "fmt"
 // framing. Session messages (4..11) travel inside encrypted AEAD frames; the
 // type byte is recovered only after decryption.
 const (
-	MsgHandshake1 byte = 0x01 // client -> server: first Noise XK message (carries session tag)
-	MsgHandshake2 byte = 0x02 // server -> client: second Noise XK message
-	MsgHandshake3 byte = 0x03 // client -> server: final Noise XK message
-	MsgData       byte = 0x04 // encrypted IP packet
-	MsgKeepalive  byte = 0x05 // encrypted RTT cookie / echo
-	MsgClose      byte = 0x06 // encrypted close notification
-	MsgRekey1     byte = 0x07 // client -> server: rekey handshake (inside AEAD)
-	MsgRekey2     byte = 0x08 // server -> client: rekey handshake (inside AEAD)
-	MsgRekey3     byte = 0x09 // client -> server: rekey handshake (inside AEAD)
-	MsgAssign     byte = 0x0A // server -> client: encrypted address assignment
-	MsgDecoy      byte = 0x0B // encrypted decoy traffic, discarded by the receiver
-	MsgCookie     byte = 0x0C // server -> client: anti-DoS handshake cookie (raw)
+	MsgHandshake1   byte = 0x01 // client -> server: first Noise XK message (carries session tag)
+	MsgHandshake2   byte = 0x02 // server -> client: second Noise XK message
+	MsgHandshake3   byte = 0x03 // client -> server: final Noise XK message
+	MsgData         byte = 0x04 // encrypted IP packet
+	MsgKeepalive    byte = 0x05 // encrypted RTT cookie / echo
+	MsgClose        byte = 0x06 // encrypted close notification
+	MsgRekey1       byte = 0x07 // client -> server: rekey handshake (inside AEAD)
+	MsgRekey2       byte = 0x08 // server -> client: rekey handshake (inside AEAD)
+	MsgRekey3       byte = 0x09 // client -> server: rekey handshake (inside AEAD)
+	MsgAssign       byte = 0x0A // server -> client: encrypted address assignment
+	MsgDecoy        byte = 0x0B // encrypted decoy traffic, discarded by the receiver
+	MsgCookie       byte = 0x0C // server -> client: anti-DoS handshake cookie (raw)
+	MsgRekeyAck     byte = 0x0D // server -> client: rekey complete, encrypted under the new keys
+	MsgCapabilities byte = 0x0E // both: extension bitmask negotiated after handshake
+	MsgDataBatch    byte = 0x0F // both: several IP packets in one AEAD frame
 )
+
+// Capability bits carried in MsgCapabilities.
+const (
+	// CapBatching advertises support for MsgDataBatch (leads with one
+	// 2-byte length prefix per inner IP packet instead of a full frame
+	// header: 39 bytes saved per extra small packet).
+	CapBatching byte = 1 << 0
+)
+
+// SupportedCapabilities is what this implementation can negotiate.
+const SupportedCapabilities = CapBatching
 
 // CookieLen is the size of an anti-DoS handshake cookie.
 const CookieLen = 32
@@ -69,6 +83,12 @@ func TypeName(t byte) string {
 		return "decoy"
 	case MsgCookie:
 		return "cookie"
+	case MsgRekeyAck:
+		return "rekey-ack"
+	case MsgCapabilities:
+		return "capabilities"
+	case MsgDataBatch:
+		return "data-batch"
 	}
 	return fmt.Sprintf("unknown(%d)", t)
 }
@@ -84,11 +104,11 @@ func IsHandshake(t byte) bool {
 }
 
 // IsRekey reports whether a message type belongs to the in-session rekey
-// handshake. Rekey messages travel inside AEAD frames but must be allowed to
-// flow while a rekey is in progress.
+// handshake. Rekey messages travel inside AEAD frames; ordinary data is not
+// blocked while they are in flight (the two key epochs overlap).
 func IsRekey(t byte) bool {
 	switch t {
-	case MsgRekey1, MsgRekey2, MsgRekey3:
+	case MsgRekey1, MsgRekey2, MsgRekey3, MsgRekeyAck:
 		return true
 	}
 	return false

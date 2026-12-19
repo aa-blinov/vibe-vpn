@@ -10,6 +10,7 @@ import (
 
 	"github.com/aa-blinov/vibe-vpn/internal/crypto"
 	"github.com/aa-blinov/vibe-vpn/internal/framing"
+	"github.com/aa-blinov/vibe-vpn/internal/ippkt"
 	"github.com/aa-blinov/vibe-vpn/internal/pcap"
 	"github.com/aa-blinov/vibe-vpn/internal/protocol"
 	"github.com/aa-blinov/vibe-vpn/internal/transport"
@@ -20,7 +21,25 @@ const (
 	// maxWireSeq is the largest wire sequence number before the uint32 field
 	// wraps; a rekey is forced below it.
 	maxWireSeq = uint64(1)<<32 - 1024
+	// rekeyGracePeriod is how long the previous key epoch is still accepted
+	// after a rekey completes, covering frames reordered across the switch.
+	rekeyGracePeriod = 15 * time.Second
+	// rekeyRetryInterval is how often an unanswered rekey step is retransmitted.
+	rekeyRetryInterval = 500 * time.Millisecond
+	// rekeyConfirmTimeout forces a reconnect if the server never confirms
+	// the new epoch, before the previous-epoch grace on either side runs out.
+	rekeyConfirmTimeout = 10 * time.Second
 )
+
+// nextRekeyTime adds ±20% jitter to the configured rekey interval so key
+// rotation is not a predictable periodic event.
+func nextRekeyTime(now time.Time, base time.Duration) time.Time {
+	if base <= 0 {
+		return time.Time{}
+	}
+	pct := 80 + cryptoRandInt(41) // 80..120
+	return now.Add(time.Duration(int64(base) * int64(pct) / 100))
+}
 
 var errRekeyFailed = errors.New("session: rekey failed")
 
@@ -39,6 +58,10 @@ type ClientConfig struct {
 	Shaping           framing.Shaping
 	Pcap              *pcap.Writer
 	Log               *log.Logger
+	// OnConnected, when set, is called after a session handshake
+	// completes. The CLI uses it to reset its transport failover order
+	// so a successful session prefers the primary carrier again.
+	OnConnected func()
 }
 
 // Client is a VPN client session. All protocol state is mutated from a single
@@ -47,7 +70,13 @@ type Client struct {
 	cfg ClientConfig
 	t   transport.Transport
 
-	keys   *Keys
+	keys          *Keys
+	prevKeys      *Keys // previous receive epoch, accepted until prevKeysUntil
+	prevKeysUntil time.Time
+	pendingKeys   *Keys // new epoch after rekey3, awaiting server confirmation
+	rekeyMsg1     []byte
+	rekeyMsg3     []byte
+
 	tag    [4]byte
 	ip     net.IP
 	gw     net.IP
@@ -59,15 +88,20 @@ type Client struct {
 	requestedIP net.IP
 	connected   bool
 	lastRekey   time.Time
+	nextRekeyAt time.Time
 	rekeying    bool
 	rekeyHs     *crypto.Handshake
+	rekeyStart  time.Time
+	peerCaps    byte
 
 	stats        Stats
 	lastRecv     time.Time
 	lastDataSend time.Time
 
-	recvCh chan recvResult
-	done   chan struct{}
+	recvCh   chan recvResult
+	done     chan struct{}
+	localTUN TUN    // data plane bound to the running session (for ICMP replies)
+	pacer    *pacer // optional token-bucket pacing of data frames
 }
 
 type recvResult struct {
@@ -81,6 +115,7 @@ func NewClient(cfg ClientConfig) *Client {
 		cfg:         cfg,
 		requestedIP: cfg.ClientIP,
 		done:        make(chan struct{}),
+		pacer:       newPacer(cfg.Shaping.PacingBytesPerSec),
 	}
 }
 
@@ -137,6 +172,8 @@ func (c *Client) Stats() *Stats { return &c.stats }
 // caller should (re)configure the TUN address and routes accordingly.
 func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) error {
 	defer close(c.done)
+	c.localTUN = tun
+	defer func() { c.localTUN = nil }()
 
 	tunCh := make(chan []byte, 256)
 	go func() {
@@ -178,6 +215,8 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 
 	keepalive := time.NewTicker(c.cfg.Keepalive)
 	defer keepalive.Stop()
+	rekeyRetry := time.NewTicker(rekeyRetryInterval)
+	defer rekeyRetry.Stop()
 
 	var decoyCh <-chan time.Time
 	var decoyTimer *time.Timer
@@ -198,21 +237,7 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 			if pkt == nil {
 				continue
 			}
-			c.sendPacket(pkt)
-			// Drain further TUN packets in the same iteration to cut down on
-			// goroutine wakeups under sustained send load.
-		drainTun:
-			for {
-				select {
-				case p2 := <-tunCh:
-					if p2 == nil {
-						break drainTun
-					}
-					c.sendPacket(p2)
-				default:
-					break drainTun
-				}
-			}
+			c.sendPackets(pkt, tunCh)
 
 		case r := <-c.recvCh:
 			// Drain any further buffered frames in the same iteration to cut
@@ -235,13 +260,19 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 				c.reconnect(ctx, tun, onAssign)
 				continue
 			}
-			if c.connected && !c.rekeying {
+			if c.connected {
 				c.sendKeepalive()
 				c.maybeRekey()
 			}
+			c.expirePrevKeys(time.Now())
+
+		case now := <-rekeyRetry.C:
+			if c.maintainRekey(now) {
+				c.reconnect(ctx, tun, onAssign)
+			}
 
 		case <-decoyCh:
-			if c.connected && !c.rekeying && time.Since(c.lastDataSend) >= c.cfg.Shaping.DecoyInterval {
+			if c.connected && time.Since(c.lastDataSend) >= c.cfg.Shaping.DecoyInterval {
 				c.sendDecoy()
 			}
 			if decoyTimer != nil {
@@ -366,8 +397,16 @@ func (c *Client) handshake(ctx context.Context) error {
 	c.requestedIP = assign.IP
 	c.connected = true
 	c.lastRekey = time.Now()
+	c.nextRekeyAt = nextRekeyTime(c.lastRekey, c.cfg.RekeyAfterTime)
 	c.stats.Handshakes.Add(1)
 	c.stats.HandshakeNanos.Store(int64(time.Since(start)))
+	if c.cfg.OnConnected != nil {
+		c.cfg.OnConnected()
+	}
+	// Advertise protocol extensions; peers that do not know the frame
+	// type ignore it, and batching stays off until both sides confirm
+	// (the server replies with its own capabilities).
+	c.encryptSend(protocol.MsgCapabilities, []byte{protocol.SupportedCapabilities})
 	return nil
 }
 
@@ -449,12 +488,33 @@ func (c *Client) waitAssign(ctx context.Context) ([]byte, error) {
 	}
 }
 
+// openFrame decrypts data with the active key epoch, falling back to the
+// previous epoch during the post-rekey grace period and to the pending epoch
+// while a rekey confirmation is awaited.
+func (c *Client) openFrame(data []byte) (framing.Frame, bool, bool, error) {
+	f, err := c.keys.open(data)
+	if err == nil {
+		return f, false, false, nil
+	}
+	if c.prevKeys != nil && time.Now().Before(c.prevKeysUntil) {
+		if f2, err2 := c.prevKeys.open(data); err2 == nil {
+			return f2, true, false, nil
+		}
+	}
+	if c.pendingKeys != nil {
+		if f3, err3 := c.pendingKeys.open(data); err3 == nil {
+			return f3, false, true, nil
+		}
+	}
+	return framing.Frame{}, false, false, err
+}
+
 func (c *Client) handleFrame(data []byte, tun TUN) error {
 	if c.keys == nil {
 		c.stats.PacketsDropped.Add(1)
 		return nil
 	}
-	f, err := c.keys.open(data)
+	f, fromPrev, fromPending, err := c.openFrame(data)
 	if err != nil {
 		c.stats.PacketsDropped.Add(1)
 		return nil
@@ -463,9 +523,18 @@ func (c *Client) handleFrame(data []byte, tun TUN) error {
 		c.stats.PacketsDropped.Add(1)
 		return nil
 	}
+	if fromPrev {
+		c.stats.PrevKeyOpens.Add(1)
+	}
+	if fromPending {
+		c.promotePendingKeys()
+	}
 	switch f.Type {
 	case protocol.MsgData:
 		return c.handleData(f.Payload, tun)
+
+	case protocol.MsgDataBatch:
+		return c.handleDataBatch(f.Payload, tun)
 
 	case protocol.MsgKeepalive:
 		if len(f.Payload) == 8 {
@@ -483,9 +552,22 @@ func (c *Client) handleFrame(data []byte, tun TUN) error {
 	case protocol.MsgDecoy:
 		return nil
 
+	case protocol.MsgRekeyAck:
+		return nil
+
+	case protocol.MsgCapabilities:
+		if len(f.Payload) >= 1 {
+			c.peerCaps = f.Payload[0] & protocol.SupportedCapabilities
+		}
+		return nil
+
 	case protocol.MsgRekey2:
-		if c.rekeying {
-			return c.continueRekey(f.Payload)
+		if c.rekeying && c.rekeyHs != nil {
+			if err := c.continueRekey(f.Payload); err != nil {
+				c.rekeying = false
+				c.rekeyHs = nil
+				c.rekeyMsg1 = nil
+			}
 		}
 		return nil
 	}
@@ -509,17 +591,105 @@ func (c *Client) handleData(pt []byte, tun TUN) error {
 	return nil
 }
 
-func (c *Client) sendPacket(pkt []byte) {
-	if len(pkt) > c.cfg.MTU || !c.allowsPacket(pkt) {
-		c.stats.PacketsDropped.Add(1)
+// sendPackets drains queued TUN packets into batches sized to the tunnel
+// MTU and sends them: a single packet keeps MsgData, several packets use
+// MsgDataBatch when the peer negotiated CapBatching, otherwise each packet
+// is sent individually. Oversized packets get an ICMP Packet Too Big /
+// Fragmentation Needed reply instead of disappearing silently.
+func (c *Client) sendPackets(first []byte, tunCh <-chan []byte) {
+	var batch [][]byte
+	total := 0
+
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		c.flushDataBatch(batch)
+		batch = batch[:0]
+		total = 0
+	}
+	add := func(pkt []byte) {
+		if len(pkt) == 0 {
+			return
+		}
+		if len(pkt) > c.cfg.MTU {
+			c.stats.PacketsDropped.Add(1)
+			router := c.gw
+			if len(pkt) > 0 && pkt[0]>>4 == 6 {
+				router = c.gw6
+			}
+			if reply := ippkt.PTB(pkt, c.cfg.MTU, router); reply != nil {
+				_ = c.tunWrite(reply)
+				c.stats.PTBSent.Add(1)
+			}
+			return
+		}
+		if !c.allowsPacket(pkt) {
+			c.stats.PacketsDropped.Add(1)
+			return
+		}
+		if len(batch) > 0 && total+2+len(pkt) > c.cfg.MTU {
+			flush()
+		}
+		batch = append(batch, pkt)
+		total += 2 + len(pkt)
+		if len(batch) >= maxBatchEntries {
+			flush()
+		}
+	}
+
+	add(first)
+	for len(batch) < maxBatchEntries {
+		select {
+		case p2 := <-tunCh:
+			if p2 == nil {
+				flush()
+				return
+			}
+			add(p2)
+		default:
+			flush()
+			return
+		}
+	}
+	flush()
+}
+
+// tunWrite is used for ICMP replies generated on the client's local stack;
+// the current run's TUN is stored in the context of sendPackets by the
+// caller via Client.currentTUN (see Run).
+func (c *Client) tunWrite(pkt []byte) error {
+	if c.localTUN == nil {
+		return errors.New("session: no TUN")
+	}
+	return c.localTUN.WritePacket(pkt)
+}
+
+func (c *Client) flushDataBatch(pkts [][]byte) {
+	if len(pkts) == 0 {
 		return
 	}
 	if c.cfg.Pcap != nil {
-		c.cfg.Pcap.WritePacket(pkt)
+		for _, p := range pkts {
+			c.cfg.Pcap.WritePacket(p)
+		}
 	}
-	if !c.encryptSend(protocol.MsgData, pkt) {
-		// Not connected or rekeying in progress: packet is lost.
-		c.stats.PacketsDropped.Add(1)
+	if len(pkts) == 1 {
+		if !c.encryptSend(protocol.MsgData, pkts[0]) {
+			c.stats.PacketsDropped.Add(1)
+		}
+		return
+	}
+	if c.peerCaps&protocol.CapBatching != 0 {
+		if payload, err := encodeBatch(pkts); err == nil && c.encryptSend(protocol.MsgDataBatch, payload) {
+			c.stats.BatchesSent.Add(1)
+			return
+		}
+	}
+	for _, p := range pkts {
+		if !c.encryptSend(protocol.MsgData, p) {
+			c.stats.PacketsDropped.Add(1)
+		}
 	}
 }
 
@@ -536,24 +706,30 @@ func (c *Client) sendDecoy() {
 }
 
 func (c *Client) maybeRekey() {
+	if c.keys == nil || c.rekeying || c.pendingKeys != nil {
+		return
+	}
 	// Hard safety threshold: never let the uint32 wire sequence number wrap.
-	if c.keys != nil && c.keys.Seq() >= maxWireSeq {
+	if c.keys.Seq() >= maxWireSeq {
 		c.startRekey()
 		return
 	}
-	if c.cfg.RekeyAfterPackets > 0 && c.keys != nil && c.keys.Seq() >= c.cfg.RekeyAfterPackets {
+	if c.cfg.RekeyAfterPackets > 0 && c.keys.Seq() >= c.cfg.RekeyAfterPackets {
 		c.startRekey()
 		return
 	}
-	if !c.rekeying && c.cfg.RekeyAfterTime > 0 && time.Since(c.lastRekey) >= c.cfg.RekeyAfterTime {
+	if c.cfg.RekeyAfterTime > 0 && !c.nextRekeyAt.IsZero() && time.Now().After(c.nextRekeyAt) {
 		c.startRekey()
 	}
 }
 
-// startRekey begins a fresh Noise XK handshake inside the live session. The
-// rekey messages travel inside AEAD frames; data flow pauses until the rekey
-// completes or fails.
+// startRekey begins a fresh Noise XK handshake inside the live session. Data
+// keeps flowing under the current keys for the whole rekey; the new epoch
+// only becomes active when the server confirms it with rekey-ack.
 func (c *Client) startRekey() {
+	if c.keys == nil || c.rekeying || c.pendingKeys != nil {
+		return
+	}
 	hs, err := crypto.NewClientHandshake(c.cfg.Keypair, c.cfg.ServerPublic)
 	if err != nil {
 		return
@@ -567,8 +743,12 @@ func (c *Client) startRekey() {
 	}
 	c.rekeyHs = hs
 	c.rekeying = true
+	c.rekeyStart = time.Now()
+	c.rekeyMsg1 = append([]byte(nil), m1...)
 }
 
+// continueRekey consumes rekey2, sends rekey3 and holds the derived keys as
+// pending until a frame encrypted with them arrives from the server.
 func (c *Client) continueRekey(noiseMsg []byte) error {
 	if _, _, _, err := c.rekeyHs.Read(noiseMsg); err != nil {
 		return errRekeyFailed
@@ -580,12 +760,72 @@ func (c *Client) continueRekey(noiseMsg []byte) error {
 	if !c.encryptSend(protocol.MsgRekey3, m3) {
 		return errRekeyFailed
 	}
-	c.keys = newKeys(true, c2s, s2c)
+	c.pendingKeys = newKeys(true, c2s, s2c)
+	c.rekeyMsg3 = append([]byte(nil), m3...)
 	c.rekeying = false
 	c.rekeyHs = nil
-	c.lastRekey = time.Now()
-	c.stats.Rekeys.Add(1)
+	c.rekeyMsg1 = nil
 	return nil
+}
+
+// promotePendingKeys makes the pending epoch active after the server has
+// proven possession of the new keys, keeping the old epoch for a grace period
+// so frames that were reordered across the switch still open.
+func (c *Client) promotePendingKeys() {
+	if c.pendingKeys == nil {
+		return
+	}
+	old := c.keys
+	c.keys = c.pendingKeys
+	c.pendingKeys = nil
+	c.prevKeys = old
+	c.prevKeysUntil = time.Now().Add(rekeyGracePeriod)
+	c.rekeyMsg3 = nil
+	c.rekeying = false
+	c.rekeyHs = nil
+	now := time.Now()
+	c.lastRekey = now
+	c.nextRekeyAt = nextRekeyTime(now, c.cfg.RekeyAfterTime)
+	c.stats.Rekeys.Add(1)
+	if !c.rekeyStart.IsZero() {
+		c.stats.RekeyNanos.Store(int64(now.Sub(c.rekeyStart)))
+	}
+}
+
+// maintainRekey retransmits an unanswered rekey step and expires stale state.
+// It reports whether the session should reconnect because confirmation of
+// the new epoch never arrived.
+func (c *Client) maintainRekey(now time.Time) bool {
+	if c.rekeying && c.rekeyHs != nil && len(c.rekeyMsg1) > 0 {
+		if c.cfg.HandshakeTimeout > 0 && now.Sub(c.rekeyStart) > c.cfg.HandshakeTimeout {
+			// Abort this rekey attempt; the old keys remain in effect and a
+			// later keepalive retries.
+			c.rekeying = false
+			c.rekeyHs = nil
+			c.rekeyMsg1 = nil
+		} else {
+			c.encryptSend(protocol.MsgRekey1, c.rekeyMsg1)
+		}
+	}
+	if c.pendingKeys != nil {
+		if !c.rekeyStart.IsZero() && now.Sub(c.rekeyStart) > rekeyConfirmTimeout {
+			return true // reconnect rather than let key epochs diverge
+		}
+		if len(c.rekeyMsg3) > 0 {
+			// Retransmit message 3 until the server confirms with a new-epoch
+			// frame. Duplicates are idempotent on the server (it re-sends ack).
+			c.encryptSend(protocol.MsgRekey3, c.rekeyMsg3)
+		}
+	}
+	c.expirePrevKeys(now)
+	return false
+}
+
+func (c *Client) expirePrevKeys(now time.Time) {
+	if c.prevKeys != nil && !c.prevKeysUntil.IsZero() && now.After(c.prevKeysUntil) {
+		c.prevKeys = nil
+		c.prevKeysUntil = time.Time{}
+	}
 }
 
 func (c *Client) reconnect(ctx context.Context, tun TUN, onAssign func(Assignment)) {
@@ -618,6 +858,13 @@ func (c *Client) teardownTransport() {
 	c.connected = false
 	c.rekeying = false
 	c.rekeyHs = nil
+	c.rekeyMsg1 = nil
+	c.rekeyMsg3 = nil
+	c.pendingKeys = nil
+	c.prevKeys = nil
+	c.prevKeysUntil = time.Time{}
+	c.nextRekeyAt = time.Time{}
+	c.peerCaps = 0
 	if c.t != nil {
 		_ = c.t.Close()
 		c.t = nil
@@ -629,10 +876,10 @@ func (c *Client) encryptSend(typ byte, pt []byte) bool {
 	if c.keys == nil {
 		return false
 	}
-	if c.rekeying && !protocol.IsRekey(typ) {
-		return false
-	}
 	padding := c.cfg.Shaping.PaddingFor(framing.InnerHeaderLen + len(pt))
+	if typ == protocol.MsgData || typ == protocol.MsgDataBatch {
+		c.pacer.wait(c.cfg.Shaping.WireLen(framing.InnerHeaderLen + len(pt)))
+	}
 	wire, _ := c.keys.seal(c.tag, typ, pt, makePadding(padding))
 	err := c.t.Send(wire)
 	framing.PutWire(wire)
@@ -657,7 +904,7 @@ func (c *Client) sendRaw(b []byte) error {
 }
 
 func (c *Client) sendClose() {
-	if c.keys != nil && !c.rekeying {
+	if c.keys != nil {
 		c.encryptSend(protocol.MsgClose, nil)
 	}
 }

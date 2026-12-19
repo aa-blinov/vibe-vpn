@@ -76,9 +76,32 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   that guard fires whatever `rekey_after_packets` says. A rekey that fails
   leaves both sides on the old keys: the server abandons the rekey on
   timeout and keeps the old key set.
-- **Data is dropped while a rekey is in flight.** `encryptSend` refuses every
-  message type that is not a rekey message while `rekeying` is set, and the
-  client counts the packet as dropped.
+- **Data is never dropped while a rekey is in flight.** Rekey uses
+  overlapping key epochs: client keeps `keys` (active), `prevKeys` (receive
+  grace 15 s) and `pendingKeys` (new epoch after rekey3); server keeps
+  `keys` and `prevKeys`. `encryptSend` accepts every type during rekey; the
+  client promotes pending keys only when a frame authenticates under the new
+  epoch (`rekey-ack`), and retries rekey1/rekey3 every 500 ms. `rekey-ack`
+  is sealed with the NEW keys; duplicates of rekey3 are answered with ack
+  again. If confirmation is missing for 10 s the client reconnects.
+- **Batch frames are negotiated and validated.** `MsgDataBatch` is only sent
+  when both sides advertised `CapBatching` via `MsgCapabilities` (server
+  sends its caps right after `assign`, client right after handshake);
+  older peers ignore unknown types so they never receive batches. Batch
+  entries are `[len:2][packet]`, non-empty, ≤64 entries, total payload ≤
+  MTU; every inner packet goes through the same source-address and MTU
+  checks as `MsgData`. Payloads alias the reused `recvBuf`: `WalkBatch`
+  calls handlers synchronously; test doubles like `fakeTUN` must copy.
+- **Oversized packets get ICMP PTB, not silence.** `ippkt.PTB` builds
+  Fragmentation Needed (IPv4, with next-hop MTU) or Packet Too Big
+  (IPv6); it never answers an ICMP error with an error. The client writes
+  the PTB back to its TUN; the server queues it to the client via
+  `replyCh`. Interface MTU is set for both IPv4 and IPv6 (the ipv4-only
+  netsh call left IPv6 at 65535).
+- **Pacing is opt-in per session.** `shaping.pacing_mbps` creates a token
+  bucket (`internal/session/pacer.go`) applied only to data frames before
+  sealing; 0 disables it. Pacing sleeps the session run loop, so do not
+  enable it in latency-sensitive tests.
 - **The server checks the source address of every tunnelled packet.**
   `handleData` parses the IPv4 header and drops the packet unless the
   source address is the one the session was assigned.
@@ -96,10 +119,14 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   the config file and calls `SetPeers` with the new allowlist. The
   listeners, the subnet, the shaping policy and the limits are taken from
   the config as it was at start.
-- **The UDP server admits a peer on its first datagram.** Every new source
-  address becomes a session slot until the handshake times out after 10
-  seconds, so a spoofed-source flood costs slots before any key material
-  is checked.
+- **The UDP server admits a peer on its first datagram, into the pending
+  pool.** Pending handshakes are bounded (`max_pending_handshakes`, default
+  2048, 64 per source IP) and reaped on the handshake timeout. They do NOT
+  consume `MaxSessions` slots or pool addresses: `HandleTransport` only
+  increments `pending`; `adopt` is called after handshake3 (Noise auth +
+  allowlist), allocates the sid/pool address, enforces `MaxSessions` and
+  inserts into `byID`. `remove` reclaims the pending count for every
+  session, authenticated or not.
 - **The metrics address must be a loopback IP.** `config.validateMetrics`
   rejects anything else at load time. The endpoint has no authentication
   and counts byte volumes, so it belongs on loopback or on a private

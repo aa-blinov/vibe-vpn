@@ -15,11 +15,15 @@ type Stats struct {
 	BytesSent       atomic.Uint64
 	BytesReceived   atomic.Uint64
 
-	Handshakes     atomic.Uint64
-	HandshakeNanos atomic.Int64 // last successful handshake duration
-	Reconnects     atomic.Uint64
-	Rekeys         atomic.Uint64
-	RekeyNanos     atomic.Int64
+	Handshakes      atomic.Uint64
+	HandshakeNanos  atomic.Int64 // last successful handshake duration
+	Reconnects      atomic.Uint64
+	Rekeys          atomic.Uint64
+	RekeyNanos      atomic.Int64  // last completed rekey duration
+	PrevKeyOpens    atomic.Uint64 // frames accepted with the previous key epoch
+	BatchesSent     atomic.Uint64
+	BatchesReceived atomic.Uint64
+	PTBSent         atomic.Uint64 // ICMP Packet Too Big / Fragmentation Needed replies
 
 	LastRTTNanos atomic.Int64  // last keepalive round-trip, 0 until measured
 	LossTotal    atomic.Uint64 // cumulative packets detected as lost
@@ -103,7 +107,8 @@ func (s *Stats) Dump(role string) string {
 	return fmt.Sprintf(
 		"role=%s tx_pkts=%d tx_bytes=%d rx_pkts=%d rx_bytes=%d dropped=%d "+
 			"handshakes=%d handshake=%s reconnects=%d rekeys=%d rtt=%s loss=%d "+
-			"sizes(<=64/256/1k/1500/gt)=%d/%d/%d/%d/%d",
+			"sizes(<=64/256/1k/1500/gt)=%d/%d/%d/%d/%d "+
+			"prev_key_open=%d batches_tx=%d batches_rx=%d ptb=%d",
 		role,
 		s.PacketsSent.Load(), s.BytesSent.Load(),
 		s.PacketsReceived.Load(), s.BytesReceived.Load(),
@@ -111,5 +116,6 @@ func (s *Stats) Dump(role string) string {
 		s.Handshakes.Load(), s.HandshakeDuration().Round(time.Microsecond),
 		s.Reconnects.Load(), s.Rekeys.Load(), rttStr, s.LossTotal.Load(),
 		s.SizeLE64.Load(), s.SizeLE256.Load(), s.SizeLE1024.Load(), s.SizeLE1500.Load(), s.SizeGT1500.Load(),
+		s.PrevKeyOpens.Load(), s.BatchesSent.Load(), s.BatchesReceived.Load(), s.PTBSent.Load(),
 	)
 }

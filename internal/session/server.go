@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	DefaultMaxSessions = 1024
+	DefaultMaxSessions          = 1024
+	DefaultMaxPendingHandshakes = 2048
+	maxPendingPerIP             = 64
 )
 
 // ServerConfig configures the server side of the tunnel.
@@ -36,9 +38,12 @@ type ServerConfig struct {
 	HandshakeTimeout time.Duration
 	Peers            map[string][]byte // allowlist by client public key; nil or empty = allow any
 	MaxSessions      int
-	Shaping          framing.Shaping
-	Pcap             *pcap.Writer
-	Log              *log.Logger
+	// MaxPendingHandshakes caps sessions that have not authenticated yet.
+	// These never occupy a real session slot or an address (see adopt).
+	MaxPendingHandshakes int
+	Shaping              framing.Shaping
+	Pcap                 *pcap.Writer
+	Log                  *log.Logger
 }
 
 // ServerStats holds aggregate counters across all sessions.
@@ -58,12 +63,14 @@ type Manager struct {
 	gw6    net.IP
 	pfx6   int
 
-	mu       sync.Mutex
-	byID     map[uint32]*serverSession
-	byIP     map[[4]byte]*serverSession
-	byIP6    map[[16]byte]*serverSession
-	byStatic map[string]*serverSession
-	nextID   uint32
+	mu          sync.Mutex
+	byID        map[uint32]*serverSession
+	byIP        map[[4]byte]*serverSession
+	byIP6       map[[16]byte]*serverSession
+	byStatic    map[string]*serverSession
+	nextID      uint32
+	pending     int
+	pendingByIP map[string]int
 
 	peersMu sync.RWMutex
 	peers   map[string][]byte // client allowlist; empty = allow any
@@ -108,6 +115,9 @@ func NewManager(cfg ServerConfig) (*Manager, error) {
 	if cfg.MaxSessions <= 0 {
 		cfg.MaxSessions = DefaultMaxSessions
 	}
+	if cfg.MaxPendingHandshakes <= 0 {
+		cfg.MaxPendingHandshakes = DefaultMaxPendingHandshakes
+	}
 	pool := newIPPool(cfg.Subnet)
 	// Clamp the session cap to what the subnet can actually address, and say
 	// so loudly: the historical defaults (1024 sessions on a /24) disagreed.
@@ -125,6 +135,7 @@ func NewManager(cfg ServerConfig) (*Manager, error) {
 		byIP:         make(map[[4]byte]*serverSession),
 		byIP6:        make(map[[16]byte]*serverSession),
 		byStatic:     make(map[string]*serverSession),
+		pendingByIP:  make(map[string]int),
 		pool:         pool,
 		peers:        cfg.Peers,
 		cookieSecret: [32]byte{},
@@ -261,26 +272,34 @@ func (m *Manager) SetPeers(peers map[string][]byte) {
 // It starts a session run loop. The returned bool tells the transport whether
 // to accept the peer.
 func (m *Manager) HandleTransport(t transport.Transport) bool {
+	// Remote address only bounds unauthenticated pending handshakes; the
+	// identity check is Noise (client static key) at handshake3.
+	ipKey := ""
+	if r, ok := t.(transport.RemoteAddr); ok {
+		if host, _, err := net.SplitHostPort(r.RemoteAddr()); err == nil {
+			ipKey = host
+		}
+	}
 	m.mu.Lock()
-	if len(m.byID) >= m.cfg.MaxSessions {
+	if m.pending >= m.cfg.MaxPendingHandshakes ||
+		(ipKey != "" && m.pendingByIP[ipKey] >= maxPendingPerIP) {
 		m.mu.Unlock()
 		m.stats.Dropped.Add(1)
 		return false
 	}
-	id := m.allocIDLocked()
-	m.mu.Unlock()
-
-	s := &serverSession{
-		mgr:      m,
-		sid:      id,
-		t:        t,
-		created:  time.Now(),
-		lastRecv: time.Now(),
+	m.pending++
+	if ipKey != "" {
+		m.pendingByIP[ipKey]++
 	}
-	m.mu.Lock()
-	m.byID[id] = s
-	m.stats.Sessions.Add(1)
-	m.stats.SessionsTotal.Add(1)
+	s := &serverSession{
+		mgr:            m,
+		t:              t,
+		created:        time.Now(),
+		lastRecv:       time.Now(),
+		pendingIP:      ipKey,
+		pendingCounted: true,
+		pacer:          newPacer(m.cfg.Shaping.PacingBytesPerSec),
+	}
 	m.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -288,6 +307,13 @@ func (m *Manager) HandleTransport(t transport.Transport) bool {
 	s.cancel = cancel
 	go s.run()
 	return true
+}
+
+// Pending returns the number of unauthenticated handshake sessions.
+func (m *Manager) Pending() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pending
 }
 
 func (m *Manager) allocIDLocked() uint32 {
@@ -309,10 +335,17 @@ func (m *Manager) adopt(s *serverSession) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := base64.RawStdEncoding.EncodeToString(s.clientKey)
-	if old := m.byStatic[key]; old != nil && old != s {
-		// Reconnect: reuse the previous addresses.
-		s.ip = old.ip
-		s.ip6 = old.ip6
+	old := m.byStatic[key]
+	if old != nil && old != s {
+		// Reconnect: reuse the previous addresses. Capacity is unchanged
+		// (the old authenticated session is bumped).
+		s.ip, s.ip6 = old.ip, old.ip6
+		s.sid = m.allocIDLocked()
+		s.authenticated = true
+		m.byID[s.sid] = s
+		m.stats.Sessions.Add(1)
+		m.stats.SessionsTotal.Add(1)
+		m.byStatic[key] = s
 		m.byIP[[4]byte(s.ip)] = s
 		if s.ip6 != nil {
 			m.byIP6[[16]byte(s.ip6.To16())] = s
@@ -322,21 +355,30 @@ func (m *Manager) adopt(s *serverSession) error {
 			old.cancel()
 		}
 		delete(m.byID, old.sid)
-	} else {
-		ip, err := m.pool.alloc(s.requestedIP)
+		m.stats.Handshakes.Add(1)
+		return nil
+	}
+	if len(m.byID) >= m.cfg.MaxSessions {
+		return errors.New("session: max sessions reached")
+	}
+	ip, err := m.pool.alloc(s.requestedIP)
+	if err != nil {
+		return err
+	}
+	s.ip = ip
+	if m.pool6 != nil {
+		ip6, err := m.pool6.alloc()
 		if err != nil {
+			m.pool.release(ip)
 			return err
 		}
-		s.ip = ip
-		if m.pool6 != nil {
-			ip6, err := m.pool6.alloc()
-			if err != nil {
-				m.pool.release(ip)
-				return err
-			}
-			s.ip6 = ip6
-		}
+		s.ip6 = ip6
 	}
+	s.sid = m.allocIDLocked()
+	s.authenticated = true
+	m.byID[s.sid] = s
+	m.stats.Sessions.Add(1)
+	m.stats.SessionsTotal.Add(1)
 	m.byStatic[key] = s
 	m.byIP[[4]byte(s.ip)] = s
 	if s.ip6 != nil {
@@ -350,7 +392,20 @@ func (m *Manager) adopt(s *serverSession) error {
 func (m *Manager) remove(s *serverSession) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.byID[s.sid] == s {
+	if s.pendingCounted {
+		m.pending--
+		if s.pendingIP != "" {
+			m.pendingByIP[s.pendingIP]--
+			if m.pendingByIP[s.pendingIP] <= 0 {
+				delete(m.pendingByIP, s.pendingIP)
+			}
+		}
+		s.pendingCounted = false
+	}
+	if !s.authenticated {
+		return
+	}
+	if s.sid != 0 && m.byID[s.sid] == s {
 		delete(m.byID, s.sid)
 	}
 	if s.ip != nil {
@@ -484,10 +539,14 @@ type serverSession struct {
 	ip6         net.IP
 	tag         [4]byte
 
-	rekeyHs    *crypto.Handshake
-	rekeying   bool
-	rekeyStart time.Time
-	keys       *Keys
+	rekeyHs       *crypto.Handshake
+	rekeying      bool
+	rekeyStart    time.Time
+	rekeyMsg2     []byte
+	keys          *Keys
+	prevKeys      *Keys
+	prevKeysUntil time.Time
+	peerCaps      byte
 
 	stats        Stats
 	lastRecv     time.Time
@@ -498,7 +557,11 @@ type serverSession struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	transferred bool
+	transferred    bool
+	authenticated  bool
+	pendingIP      string
+	pendingCounted bool
+	pacer          *pacer
 }
 
 func (s *serverSession) run() {
@@ -536,21 +599,7 @@ func (s *serverSession) run() {
 				}
 			}
 		case pkt := <-s.replyCh:
-			if s.keys != nil && s.ip != nil {
-				s.encryptSend(protocol.MsgData, pkt)
-			}
-			// Drain further replies in the same iteration.
-		drainReply:
-			for {
-				select {
-				case p2 := <-s.replyCh:
-					if s.keys != nil && s.ip != nil {
-						s.encryptSend(protocol.MsgData, p2)
-					}
-				default:
-					break drainReply
-				}
-			}
+			s.sendReplies(pkt)
 		case <-ticker.C:
 			if s.keys == nil && time.Since(s.created) > s.mgr.cfg.HandshakeTimeout {
 				return // handshake never completed
@@ -562,9 +611,14 @@ func (s *serverSession) run() {
 			if s.rekeying && time.Since(s.rekeyStart) > s.mgr.cfg.HandshakeTimeout {
 				s.rekeying = false
 				s.rekeyHs = nil // keep old keys
+				s.rekeyMsg2 = nil
+			}
+			if s.prevKeys != nil && !s.prevKeysUntil.IsZero() && time.Now().After(s.prevKeysUntil) {
+				s.prevKeys = nil
+				s.prevKeysUntil = time.Time{}
 			}
 		case <-decoyCh:
-			if s.keys != nil && !s.rekeying && time.Since(s.lastDataSend) >= s.mgr.cfg.Shaping.DecoyInterval {
+			if s.keys != nil && time.Since(s.lastDataSend) >= s.mgr.cfg.Shaping.DecoyInterval {
 				s.sendDecoy()
 			}
 			if decoyTimer != nil {
@@ -615,7 +669,7 @@ func (s *serverSession) finish() {
 }
 
 func (s *serverSession) sendCloseQuiet() {
-	if s.keys != nil && !s.rekeying {
+	if s.keys != nil {
 		s.encryptSend(protocol.MsgClose, nil)
 	}
 }
@@ -625,6 +679,21 @@ var errFatal = errors.New("session: fatal")
 // handle dispatches one datagram. Before the handshake completes every
 // datagram is treated as a raw Noise message; afterwards every datagram must
 // open as an AEAD session frame.
+// openFrame decrypts with the active epoch or, during the post-rekey
+// grace period, with the previous one (frames reordered across the switch).
+func (s *serverSession) openFrame(data []byte) (framing.Frame, bool, error) {
+	f, err := s.keys.open(data)
+	if err == nil {
+		return f, false, nil
+	}
+	if s.prevKeys != nil && !s.prevKeysUntil.IsZero() && time.Now().Before(s.prevKeysUntil) {
+		if f2, err2 := s.prevKeys.open(data); err2 == nil {
+			return f2, true, nil
+		}
+	}
+	return framing.Frame{}, false, err
+}
+
 func (s *serverSession) handle(data []byte) error {
 	if s.keys == nil {
 		if s.hs == nil {
@@ -632,7 +701,7 @@ func (s *serverSession) handle(data []byte) error {
 		}
 		return s.handshake3(data)
 	}
-	f, err := s.keys.open(data)
+	f, fromPrev, err := s.openFrame(data)
 	if err != nil {
 		s.stats.PacketsDropped.Add(1)
 		return nil
@@ -641,14 +710,26 @@ func (s *serverSession) handle(data []byte) error {
 		s.stats.PacketsDropped.Add(1)
 		return nil
 	}
+	if fromPrev {
+		s.stats.PrevKeyOpens.Add(1)
+	}
 	switch f.Type {
 	case protocol.MsgData:
 		return s.handleData(f.Payload)
+	case protocol.MsgDataBatch:
+		return s.handleDataBatch(f.Payload)
 	case protocol.MsgKeepalive:
 		return s.handleKeepalive(f.Payload)
 	case protocol.MsgClose:
 		return errFatal
 	case protocol.MsgDecoy:
+		return nil
+	case protocol.MsgCapabilities:
+		if len(f.Payload) >= 1 {
+			s.peerCaps = f.Payload[0] & protocol.SupportedCapabilities
+		}
+		return nil
+	case protocol.MsgRekeyAck:
 		return nil
 	case protocol.MsgRekey1:
 		return s.rekey1(f.Payload)
@@ -749,11 +830,22 @@ func (s *serverSession) handshake3(data []byte) error {
 		IP: s.ip, Gateway: s.mgr.gw, Prefix: s.mgr.prefix,
 		IP6: s.ip6, Gateway6: s.mgr.gw6, Prefix6: s.mgr.pfx6,
 	}))
+	// Advertise extensions after the assignment; old clients ignore the
+	// unknown frame type and simply never batch.
+	s.encryptSend(protocol.MsgCapabilities, []byte{protocol.SupportedCapabilities})
 	return nil
 }
 
 func (s *serverSession) rekey1(noiseMsg []byte) error {
-	if s.keys == nil || s.rekeying {
+	if s.keys == nil {
+		return nil
+	}
+	if s.rekeying && s.rekeyHs != nil {
+		// Retransmitted rekey1: resend the cached rekey2 so a lost reply
+		// does not stall the handshake.
+		if len(s.rekeyMsg2) > 0 {
+			s.encryptSend(protocol.MsgRekey2, s.rekeyMsg2)
+		}
 		return nil
 	}
 	hs, err := crypto.NewServerHandshake(s.mgr.cfg.Keypair)
@@ -770,12 +862,18 @@ func (s *serverSession) rekey1(noiseMsg []byte) error {
 	s.rekeyHs = hs
 	s.rekeying = true
 	s.rekeyStart = time.Now()
+	s.rekeyMsg2 = append([]byte(nil), m2...)
 	s.encryptSend(protocol.MsgRekey2, m2)
 	return nil
 }
 
 func (s *serverSession) rekey3(noiseMsg []byte) error {
 	if !s.rekeying || s.rekeyHs == nil {
+		// Duplicate rekey3 from a client that missed our ack: confirm again
+		// under the current (new) keys so the client can switch.
+		if s.keys != nil {
+			s.sendRekeyAck()
+		}
 		return nil
 	}
 	_, c2s, s2c, err := s.rekeyHs.Read(noiseMsg)
@@ -783,25 +881,41 @@ func (s *serverSession) rekey3(noiseMsg []byte) error {
 		// Abort the rekey; old keys stay in effect.
 		s.rekeying = false
 		s.rekeyHs = nil
+		s.rekeyMsg2 = nil
 		return nil
 	}
 	if !bytes.Equal(s.rekeyHs.PeerStatic(), s.clientKey) {
 		s.rekeying = false
 		s.rekeyHs = nil
+		s.rekeyMsg2 = nil
 		return nil
 	}
+	old := s.keys
 	s.keys = newKeys(false, c2s, s2c)
+	s.prevKeys = old
+	s.prevKeysUntil = time.Now().Add(rekeyGracePeriod)
 	s.rekeying = false
 	s.rekeyHs = nil
+	s.rekeyMsg2 = nil
 	s.stats.Rekeys.Add(1)
+	if !s.rekeyStart.IsZero() {
+		s.stats.RekeyNanos.Store(int64(time.Since(s.rekeyStart)))
+	}
+	s.sendRekeyAck()
 	return nil
+}
+
+func (s *serverSession) sendRekeyAck() {
+	if s.keys != nil {
+		s.encryptSend(protocol.MsgRekeyAck, nil)
+	}
 }
 
 func (s *serverSession) handleData(pt []byte) error {
 	if s.keys == nil {
 		return nil
 	}
-	if len(pt) > s.mgr.cfg.MTU || s.ip == nil {
+	if s.ip == nil {
 		s.stats.PacketsDropped.Add(1)
 		return nil
 	}
@@ -819,6 +933,11 @@ func (s *serverSession) handleData(pt []byte) error {
 		s.stats.PacketsDropped.Add(1)
 		return nil // spoofed source
 	}
+	if len(pt) > s.mgr.cfg.MTU {
+		s.stats.PacketsDropped.Add(1)
+		s.sendPTB(pt, h.Version)
+		return nil
+	}
 	if s.mgr.cfg.Pcap != nil {
 		s.mgr.cfg.Pcap.WritePacket(pt)
 	}
@@ -831,6 +950,89 @@ func (s *serverSession) handleData(pt []byte) error {
 	s.mgr.rxPackets.Add(1)
 	s.mgr.rxBytes.Add(uint64(len(pt)))
 	return nil
+}
+
+// sendPTB answers a too-large packet from the client with an ICMP
+// Fragmentation Needed / Packet Too Big carrying the tunnel MTU, delayed
+// through the reply queue like any other packet to the client.
+func (s *serverSession) sendPTB(original []byte, version int) {
+	var router net.IP
+	if version == 6 {
+		router = s.mgr.gw6
+	} else {
+		router = s.mgr.gw
+	}
+	reply := ippkt.PTB(original, s.mgr.cfg.MTU, router)
+	if reply == nil {
+		return
+	}
+	s.stats.PTBSent.Add(1)
+	select {
+	case s.replyCh <- reply:
+	default:
+	}
+}
+
+// sendReplies drains queued server-to-client packets and batches several
+// of them into one MsgDataBatch when the client advertised CapBatching.
+func (s *serverSession) sendReplies(first []byte) {
+	var batch [][]byte
+	total := 0
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		s.flushDataBatch(batch)
+		batch = batch[:0]
+		total = 0
+	}
+	add := func(pkt []byte) {
+		if len(pkt) == 0 || s.keys == nil || s.ip == nil {
+			return
+		}
+		if len(pkt) > s.mgr.cfg.MTU {
+			s.stats.PacketsDropped.Add(1)
+			return
+		}
+		if len(batch) > 0 && total+2+len(pkt) > s.mgr.cfg.MTU {
+			flush()
+		}
+		batch = append(batch, pkt)
+		total += 2 + len(pkt)
+		if len(batch) >= maxBatchEntries {
+			flush()
+		}
+	}
+	add(first)
+	for len(batch) < maxBatchEntries {
+		select {
+		case p2 := <-s.replyCh:
+			add(p2)
+		default:
+			flush()
+			return
+		}
+	}
+	flush()
+}
+
+func (s *serverSession) flushDataBatch(pkts [][]byte) {
+	if len(pkts) == 0 {
+		return
+	}
+	if len(pkts) == 1 {
+		s.encryptSend(protocol.MsgData, pkts[0])
+		return
+	}
+	if s.peerCaps&protocol.CapBatching != 0 {
+		if payload, err := encodeBatch(pkts); err == nil && s.encryptSend(protocol.MsgDataBatch, payload) {
+			s.stats.BatchesSent.Add(1)
+			return
+		}
+	}
+	for _, p := range pkts {
+		s.encryptSend(protocol.MsgData, p)
+	}
 }
 
 func (s *serverSession) handleKeepalive(pt []byte) error {
@@ -851,10 +1053,10 @@ func (s *serverSession) encryptSend(typ byte, pt []byte) bool {
 	if s.keys == nil {
 		return false
 	}
-	if s.rekeying && !protocol.IsRekey(typ) {
-		return false
-	}
 	padding := s.mgr.cfg.Shaping.PaddingFor(framing.InnerHeaderLen + len(pt))
+	if typ == protocol.MsgData || typ == protocol.MsgDataBatch {
+		s.pacer.wait(s.mgr.cfg.Shaping.WireLen(framing.InnerHeaderLen + len(pt)))
+	}
 	wire, _ := s.keys.seal(s.tag, typ, pt, makePadding(padding))
 	err := s.t.Send(wire)
 	framing.PutWire(wire)
