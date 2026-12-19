@@ -26,6 +26,18 @@ jobs:
       - name: coverage
         run: go test -count=1 -cover ./internal/...
 
+  perf:
+    name: perf gates + stress
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache: true
+      - name: perf gates
+        run: make perf
+
   linux-ui:
     name: linux ui build + smoke
     runs-on: ubuntu-latest

@@ -81,6 +81,13 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   preserved; the server verifies the migration frame through the normal
   replay window and rejects replays; failed migration falls back to a full
   reconnect.
+- Performance gates and stateless-cookie stress tests: `make perf` runs AEAD
+  latency (gate 60 µs/op), full client/server loopback UDP pipeline throughput
+  (gate 5k pkt/s) and a 20,000-datagram cookie-less first-datagram flood from
+  8 source IPs that must reject all, allocate zero pending/active/endpoint
+  state and sustain ≥5k/s. A real-socket stress test drives 1,000 rejected
+  first datagrams through the UDP read loop and verifies the endpoint map
+  stays empty. Wired into CI as `perf gates + stress`.
 - New observability: `prev_key_open`, `batches_tx/rx`, `ptb`, `migrations`
   counters in status lines and Prometheus metrics, plus `pending=` /
   `vibe_pending_handshakes`.

@@ -13,6 +13,7 @@ What has been checked automatically and what still needs a human reviewer.
 | Data races | `go test -race` | clean, all packages |
 | Fuzzing | `go test -fuzz` (framing, replay, IPv4 parse) | no crashes; run on every push (30s) and before every release (60s) |
 | End-to-end | integration test with real TUN devices in a network namespace | passes |
+| Performance gates | `make perf`: AEAD latency, loopback pipeline throughput, stateless cookie flood | pass with loose regression thresholds (see Performance) |
 | Dependencies | Dependabot (go modules + GitHub Actions) | enabled; updates reviewed before merge |
 
 ## Manual verification performed
@@ -44,8 +45,22 @@ What has been checked automatically and what still needs a human reviewer.
 - The pipeline is within ~2x of the crypto ceiling (~4.7 µs/frame); the
   remainder is UDP syscalls and goroutine scheduling. Further userspace gains
   are small and costly: recvmmsg/sendmmsg require raw syscalls (no stdlib
-  support) for ~5–15%; io_uring is a data-path rewrite for ~15–30%. A kernel
+  support) for ~5-15%; io_uring is a data-path rewrite for ~15-30%. A kernel
   data path is the only order-of-magnitude option.
+- **Regression gates (`make perf`, run in CI as `perf gates + stress`):**
+  `TestPerfGateAEAD` seals and opens 20,000 1200-byte frames and fails above
+  60 µs/op (observed ~1.1 µs/op locally); `TestPerfGateSessionPipeline` sends
+  10,000 packets through the full client/server stack over loopback UDP with
+  fake TUNs and fails below 5,000 pkt/s (observed ~665k pkt/s locally);
+  `TestPerfGateFirstDatagramFlood` sends 20,000 cookie-less first datagrams
+  from 8 source IPs concurrently and requires zero admitted datagrams, zero
+  pending/active state and at least 5,000/s (observed ~3.0M/s locally).
+  `TestFirstDatagramFloodKeepsNoEndpoints` additionally drives 1,000 rejected
+  first datagrams through a real UDP socket read loop and checks the endpoint
+  map stays empty before a valid datagram is admitted. The thresholds are
+  deliberately loose for shared runners; they catch order-of-magnitude
+  regressions, not 10-20% drift. Real-network latency/loss and Windows Wintun
+  throughput still need a dedicated host benchmark.
 
 ## What remains
 

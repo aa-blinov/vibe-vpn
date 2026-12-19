@@ -15,7 +15,7 @@ LDFLAGS           := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main
 export CGO_ENABLED=0
 export GOFLAGS ?= -mod=readonly
 
-.PHONY: all build build-windows build-reproducible install vet fmt test cover integration soak clean run-server run-client
+.PHONY: all build build-windows build-reproducible install vet fmt test cover perf integration soak clean run-server run-client
 
 all: build
 
@@ -38,6 +38,12 @@ test:
 
 cover:
 	$(GO) test -count=1 -cover ./internal/... ./cmd/...
+
+# Performance gates: AEAD seal+open latency, loopback session pipeline
+# throughput and a stateless first-datagram cookie flood with zero state.
+# Thresholds are loose enough for shared CI runners and catch large regressions.
+perf:
+	VPN_PERF_GATE=1 $(GO) test -count=1 -v ./internal/session/ -run '^TestPerfGate'
 
 # Full end-to-end integration test: real TUN devices inside a network
 # namespace. Requires root, iproute2, nftables and /dev/net/tun.

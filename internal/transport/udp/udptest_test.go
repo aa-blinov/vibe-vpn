@@ -2,6 +2,7 @@ package udp
 
 import (
 	"net/netip"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -162,5 +163,97 @@ func TestFirstDatagramRejectedIsStateless(t *testing.T) {
 	srv.mu.Unlock()
 	if eps != 1 {
 		t.Fatalf("server endpoints = %d, want 1", eps)
+	}
+}
+
+// TestFirstDatagramFloodKeepsNoEndpoints fires many rejected first datagrams
+// through the real UDP read loop and checks that the endpoint map stays empty
+// and no peer callback runs until one datagram is finally admitted.
+func TestFirstDatagramFloodKeepsNoEndpoints(t *testing.T) {
+	srv, err := Listen("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	var firstCalls atomic.Int32
+	var newPeerCalls atomic.Int32
+	got := make(chan string, 1)
+	srv.SetOnFirstDatagram(func(_ netip.AddrPort, data []byte, reply func([]byte) error) bool {
+		firstCalls.Add(1)
+		if len(data) > 0 && data[0] == 'c' {
+			_ = reply([]byte("challenge"))
+			return false
+		}
+		return true
+	})
+	srv.SetOnNewPeer(func(_ netip.AddrPort, tr transport.Transport) bool {
+		newPeerCalls.Add(1)
+		go func() {
+			b, err := tr.Receive()
+			if err != nil {
+				got <- "err: " + err.Error()
+				return
+			}
+			got <- string(b)
+		}()
+		return true
+	})
+
+	const clients = 4
+	const per = 250
+	const total = clients * per
+	cs := make([]*Client, 0, clients)
+	for i := 0; i < clients; i++ {
+		c, err := Dial(srv.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		cs = append(cs, c)
+	}
+	var wg sync.WaitGroup
+	for _, c := range cs {
+		wg.Add(1)
+		go func(c *Client) {
+			defer wg.Done()
+			payload := []byte("challenge")
+			for i := 0; i < per; i++ {
+				if err := c.Send(payload); err != nil {
+					t.Errorf("send: %v", err)
+					return
+				}
+			}
+		}(c)
+	}
+	wg.Wait()
+	deadline := time.Now().Add(5 * time.Second)
+	for firstCalls.Load() < total {
+		if time.Now().After(deadline) {
+			t.Fatalf("server processed %d/%d first datagrams", firstCalls.Load(), total)
+		}
+		time.Sleep(2 * time.Millisecond)
+	}
+	srv.mu.Lock()
+	eps := len(srv.eps)
+	srv.mu.Unlock()
+	if eps != 0 || newPeerCalls.Load() != 0 {
+		t.Fatalf("rejected flood left state: endpoints=%d onNewPeer=%d", eps, newPeerCalls.Load())
+	}
+
+	// The same server still admits a real first datagram afterwards.
+	if err := cs[0].Send([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case msg := <-got:
+		if msg != "hello" {
+			t.Fatalf("admitted payload = %q, want hello", msg)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("admitted datagram did not reach onNewPeer")
+	}
+	if n := newPeerCalls.Load(); n < 1 {
+		t.Fatalf("onNewPeer calls = %d, want 1", n)
 	}
 }

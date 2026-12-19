@@ -301,6 +301,7 @@ its own sends:
 make build         # build ./bin/vibe-vpn
 make test          # unit tests, ./internal/... ./cmd/...
 make cover         # the same suite with per-package coverage
+make perf          # AEAD, loopback pipeline and cookie-flood perf gates
 make vet           # go vet ./...
 make integration   # real TUN devices in a network namespace (root)
 make soak          # a 30-second ping flood against a live tunnel (root)
