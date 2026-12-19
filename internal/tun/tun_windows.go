@@ -3,8 +3,10 @@
 package tun
 
 import (
+	"errors"
 	"fmt"
 
+	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wintun"
 )
 
@@ -43,15 +45,27 @@ func (d *wintunDevice) Close() error {
 }
 
 func (d *wintunDevice) ReadPacket() ([]byte, error) {
-	pkt, err := d.session.ReceivePacket()
-	if err != nil {
-		return nil, err
+	for {
+		pkt, err := d.session.ReceivePacket()
+		if err == nil {
+			// Wintun ring buffers must be released before the next
+			// ReceivePacket, so the packet is copied out.
+			cp := append([]byte(nil), pkt...)
+			d.session.ReleaseReceivePacket(pkt)
+			return cp, nil
+		}
+		if !errors.Is(err, windows.ERROR_NO_MORE_ITEMS) {
+			return nil, err
+		}
+		// The ring is empty: WintunReceivePacket does not block, it
+		// reports ERROR_NO_MORE_ITEMS. Wait for the driver to signal a
+		// queued packet instead of surfacing a fatal-looking error on
+		// the very first call, which would kill the read loop before
+		// any packet ever arrives.
+		if _, werr := windows.WaitForSingleObject(d.session.ReadWaitEvent(), ^uint32(0)); werr != nil {
+			return nil, werr
+		}
 	}
-	// Wintun ring buffers must be released before the next ReceivePacket, so
-	// the packet is copied out.
-	cp := append([]byte(nil), pkt...)
-	d.session.ReleaseReceivePacket(pkt)
-	return cp, nil
 }
 
 func (d *wintunDevice) WritePacket(b []byte) error {

@@ -74,7 +74,13 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 	if dev, err := defaultGateway(); err == nil && dev != "" {
 		_ = run("route", "add", host, "mask", "255.255.255.255", dev)
 	}
-	return run("route", "add", "0.0.0.0", "mask", "0.0.0.0", gw.String(), "metric", "5")
+	// Bind the default route to the tunnel interface explicitly.
+	// `route add ... <gw> metric 5` without an interface binds the
+	// route to whichever interface Windows picks for the gateway --
+	// in practice the physical NIC, where it loses (metric 25+5) to
+	// the physical default route (25) and carries no tunnel traffic.
+	return run("netsh", "interface", "ip", "add", "route",
+		"prefix=0.0.0.0/0", "interface="+name, "nexthop="+gw.String(), "metric=5")
 }
 
 // SetupServerTUN6 is not used on Windows (the server is Linux-only).

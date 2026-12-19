@@ -143,6 +143,9 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 		for {
 			pkt, err := tun.ReadPacket()
 			if err != nil {
+				if c.cfg.Log != nil {
+					c.cfg.Log.Printf("tun read loop exited: %v", err)
+				}
 				return
 			}
 			select {

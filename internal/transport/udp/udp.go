@@ -13,6 +13,20 @@ import (
 // MaxDatagram is the largest UDP payload we accept (65507 = 65535 - 8 UDP hdr).
 const MaxDatagram = 65507
 
+// socketBufferSize is the SO_RCVBUF/SO_SNDBUF size requested for tunnel
+// sockets. The kernel defaults (212 KiB on Linux, far smaller initial
+// buffers on Windows) hold only ~150 tunnel datagrams, so a bulk burst
+// that momentarily outruns the session goroutines is silently dropped
+// by the kernel and the inner TCP flow pays a retransmit stall for it.
+// Best effort: kernels cap the request (rmem_max/wmem_max), and a
+// failure to size the buffer must not prevent dialing/listening.
+const socketBufferSize = 4 << 20
+
+func sizeBuffers(conn *net.UDPConn) {
+	_ = conn.SetReadBuffer(socketBufferSize)
+	_ = conn.SetWriteBuffer(socketBufferSize)
+}
+
 // fixedPool is a GC-stable freelist for datagram buffers (see framing).
 type fixedPool struct {
 	mu   sync.Mutex
@@ -84,6 +98,7 @@ func Dial(addr string) (*Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	sizeBuffers(conn)
 	t := &Client{
 		conn:   conn,
 		remote: remote,
@@ -195,6 +210,7 @@ func Listen(addr string) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	sizeBuffers(conn)
 	s := &Server{conn: conn, addr: conn.LocalAddr().(*net.UDPAddr), eps: make(map[peerKey]*endpoint)}
 	go s.readLoop()
 	s.SetOnNewPeer(nil)
