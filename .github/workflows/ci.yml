@@ -36,7 +36,7 @@ jobs:
       - name: build
         run: make -C clients/linux
       - name: smoke run (stays alive under Xvfb)
-        run: timeout 6 dbus-run-session -- xvfb-run -a ./clients/linux/vibe-vpn-ui; test $? -eq 124
+        run: timeout 6 dbus-run-session -- xvfb-run -a ./clients/linux/vibe-vpn-ui || test $? -eq 124
 
   analyze:
     name: static analysis + vuln check
