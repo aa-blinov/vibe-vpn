@@ -554,7 +554,7 @@ type serverSession struct {
 	keys          *Keys
 	prevKeys      *Keys
 	prevKeysUntil time.Time
-	peerCaps      byte
+	peerCaps      atomic.Uint32
 
 	stats        Stats
 	lastRecv     time.Time
@@ -734,7 +734,7 @@ func (s *serverSession) handle(data []byte) error {
 		return nil
 	case protocol.MsgCapabilities:
 		if len(f.Payload) >= 1 {
-			s.peerCaps = f.Payload[0] & protocol.SupportedCapabilities
+			s.peerCaps.Store(uint32(f.Payload[0] & protocol.SupportedCapabilities))
 		}
 		return nil
 	case protocol.MsgRekeyAck:
@@ -1032,7 +1032,7 @@ func (s *serverSession) flushDataBatch(pkts [][]byte) {
 		s.encryptSend(protocol.MsgData, pkts[0])
 		return
 	}
-	if s.peerCaps&protocol.CapBatching != 0 {
+	if byte(s.peerCaps.Load())&protocol.CapBatching != 0 {
 		if payload, err := encodeBatch(pkts); err == nil && s.encryptSend(protocol.MsgDataBatch, payload) {
 			s.stats.BatchesSent.Add(1)
 			return

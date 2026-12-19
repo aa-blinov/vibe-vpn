@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"github.com/aa-blinov/vibe-vpn/internal/crypto"
@@ -92,7 +93,7 @@ type Client struct {
 	rekeying    bool
 	rekeyHs     *crypto.Handshake
 	rekeyStart  time.Time
-	peerCaps    byte
+	peerCaps    atomic.Uint32
 
 	stats        Stats
 	lastRecv     time.Time
@@ -557,7 +558,7 @@ func (c *Client) handleFrame(data []byte, tun TUN) error {
 
 	case protocol.MsgCapabilities:
 		if len(f.Payload) >= 1 {
-			c.peerCaps = f.Payload[0] & protocol.SupportedCapabilities
+			c.peerCaps.Store(uint32(f.Payload[0] & protocol.SupportedCapabilities))
 		}
 		return nil
 
@@ -680,7 +681,7 @@ func (c *Client) flushDataBatch(pkts [][]byte) {
 		}
 		return
 	}
-	if c.peerCaps&protocol.CapBatching != 0 {
+	if byte(c.peerCaps.Load())&protocol.CapBatching != 0 {
 		if payload, err := encodeBatch(pkts); err == nil && c.encryptSend(protocol.MsgDataBatch, payload) {
 			c.stats.BatchesSent.Add(1)
 			return
@@ -864,7 +865,7 @@ func (c *Client) teardownTransport() {
 	c.prevKeys = nil
 	c.prevKeysUntil = time.Time{}
 	c.nextRekeyAt = time.Time{}
-	c.peerCaps = 0
+	c.peerCaps.Store(0)
 	if c.t != nil {
 		_ = c.t.Close()
 		c.t = nil

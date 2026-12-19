@@ -69,13 +69,13 @@ func TestCapabilitiesAndBatchingRoundtrip(t *testing.T) {
 	})
 
 	waitFor(t, "client to learn batching capability", func() bool {
-		return client.peerCaps&protocol.CapBatching != 0
+		return byte(client.peerCaps.Load())&protocol.CapBatching != 0
 	})
 	waitFor(t, "server to learn batching capability", func() bool {
 		srv.mgr.mu.Lock()
 		defer srv.mgr.mu.Unlock()
 		for _, s := range srv.mgr.byID {
-			if s.peerCaps&protocol.CapBatching != 0 {
+			if byte(s.peerCaps.Load())&protocol.CapBatching != 0 {
 				return true
 			}
 		}
@@ -99,10 +99,10 @@ readLoop:
 		case <-readDeadline:
 			srv.mgr.mu.Lock()
 			for _, s := range srv.mgr.byID {
-				t.Logf("server session stats: %s caps=%d", s.stats.Dump("server"), s.peerCaps)
+				t.Logf("server session stats: %s caps=%d", s.stats.Dump("server"), s.peerCaps.Load())
 			}
 			srv.mgr.mu.Unlock()
-			t.Logf("client stats: %s peerCaps=%d", client.Stats().Dump("client"), client.peerCaps)
+			t.Logf("client stats: %s peerCaps=%d", client.Stats().Dump("client"), client.peerCaps.Load())
 			t.Logf("srv.tun.out len=%d seen=%d", len(srv.tun.out), len(seen))
 			t.Fatalf("received %d/%d packets", len(seen), n)
 			break readLoop
