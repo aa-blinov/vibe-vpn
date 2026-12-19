@@ -17,14 +17,18 @@ var errClosed = errors.New("tun: device closed")
 // wintunDevice is a Wintun adapter session. Wintun is the TUN driver from the
 // WireGuard project, loaded as wintun.dll at runtime (no cgo).
 //
-// mu serializes every session call against Close. Wintun's session is not
-// safe to end or the adapter to close while a reader is inside
-// WintunReceivePacket/WintunGetReadWaitEvent: doing so crashed the process
-// with an access violation (0xc0000005) in wintun.dll on shutdown, which
-// under the Windows service showed up as exit code 1067 / unexpected
-// termination and made SCM restart the service. ReadPacket holds mu during
-// the short interruptible wait, so Close waits at most that slice and can
-// never free the session under an active call.
+// mu serializes every session API call (Receive/Release/Allocate/Send/End/
+// Close) and guards closed and active. It must NOT be held while waiting
+// on the read event: WritePacket is the path that delivers downloaded
+// packets into the TUN, and holding mu during the wait serialized it
+// behind up to 50ms per packet, collapsing throughput and delaying TLS
+// handshakes by seconds.
+//
+// Close is still safe against an in-flight reader: it sets closed under
+// mu, then waits on active (each ReadPacket registered before closed
+// was set; no new registration can happen after), and only then calls
+// Session.End and Adapter.Close. The reader checks closed, and its
+// event wait is sliced to 50ms so Close finishes promptly.
 type wintunDevice struct {
 	adapter *wintun.Adapter
 	session wintun.Session
@@ -32,6 +36,7 @@ type wintunDevice struct {
 
 	mu     sync.Mutex
 	closed bool
+	active sync.WaitGroup
 }
 
 // Open creates a Wintun adapter and starts a packet session. The MTU is
@@ -57,16 +62,33 @@ func (d *wintunDevice) Name() string { return d.name }
 
 func (d *wintunDevice) Close() error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if d.closed {
+		d.mu.Unlock()
 		return nil
 	}
 	d.closed = true
+	d.mu.Unlock()
+
+	// Let in-flight ReadPacket calls notice closed and leave before
+	// touching the session/adapter.
+	d.active.Wait()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.session.End()
 	return d.adapter.Close()
 }
 
 func (d *wintunDevice) ReadPacket() ([]byte, error) {
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, errClosed
+	}
+	d.active.Add(1)
+	d.mu.Unlock()
+	defer d.active.Done()
+
 	for {
 		d.mu.Lock()
 		if d.closed {
@@ -87,17 +109,17 @@ func (d *wintunDevice) ReadPacket() ([]byte, error) {
 			return nil, err
 		}
 		// The ring is empty: WintunReceivePacket does not block, it
-		// reports ERROR_NO_MORE_ITEMS. Wait for the driver to signal a
-		// queued packet instead of surfacing a fatal-looking error on
-		// the very first call, which would kill the read loop before
-		// any packet ever arrives.
-		//
-		// The wait is sliced (50ms) and done under mu: a shutdown can
-		// then acquire mu in Close and end the session without freeing
-		// it under an in-flight Wintun call.
+		// reports ERROR_NO_MORE_ITEMS. Wait for the driver to signal
+		// a queued packet instead of surfacing a fatal-looking error
+		// on the very first call.
 		ev := d.session.ReadWaitEvent()
-		res, werr := windows.WaitForSingleObject(ev, 50)
 		d.mu.Unlock()
+
+		// Wait WITHOUT mu so WritePacket keeps flowing; sliced so a
+		// Close is noticed promptly. Close cannot end the session
+		// until this ReadPacket returns (active wait), so ev stays
+		// valid for the wait.
+		res, werr := windows.WaitForSingleObject(ev, 50)
 		if werr != nil {
 			return nil, werr
 		}

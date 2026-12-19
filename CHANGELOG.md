@@ -77,13 +77,36 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   service this became exit code 1067 with SCM's "terminated
   unexpectedly", so `sc stop` was immediately followed by the
   restart-on-failure action and the service could not be stopped.
-  `wintunDevice` now serializes all session calls with `Close` and
-  slices the read wait (50 ms) so Close waits for an in-flight read;
-  `sc stop` now ends with exit code 0 and no restart.
+  `wintunDevice` now tracks in-flight reads with a WaitGroup and Close
+  waits for them before ending the session; the read-event wait is
+  sliced (50 ms) and runs outside the session mutex (holding the mutex
+  during the wait serialized WritePacket behind every timeout and
+  collapsed throughput). `sc stop` now ends with exit code 0 and no
+  restart.
 - Server NAT also installs FORWARD accept rules for the tunnel
   interface (IPv4 and IPv6): on hosts whose FORWARD policy is DROP
   (any Docker host) the masquerade rule alone dropped tunnel client
-  TCP while ICMP still passed.
+  TCP while ICMP still passed. The same setup now accepts UDP/53 from
+  the tunnel interface on INPUT so the gateway dnsproxy is reachable
+  on hosts with a default-deny INPUT (UFW): without it, tunnel DNS
+  queries arrived on vpn0 and were dropped before reaching dnsproxy,
+  making every new domain stall in clients. Rule deletion now passes
+  the chain name, so restarts replace rules instead of duplicating them.
+- Windows client endpoint pinning never worked when `server` was a
+  hostname: the raw name was passed to `route add`, which does not
+  resolve DNS names, so the host route was silently not installed and
+  new connections to the server (SSH, monitoring) followed the tunnel
+  default route into the tunnel itself. The server host is now
+  resolved and every IPv4 address is pinned to the physical default
+  interface (explicit gateway, interface index and metric 1).
+- Windows IPv6 interface MTU stayed at 65535: only the IPv4
+  subinterface MTU was configured. Dual-stack sites prefer IPv6, whose
+  oversized packets the client then dropped at the session MTU check,
+  leaving browsers hanging. Both address families are now set to the
+  tunnel MTU, and the generated server/client MTU default of 1280
+  keeps outer UDP packets (~1347 bytes) below common ~1400-byte path
+  MTUs; at 1400 the outer packet was ~1467 bytes, above the measured
+  path MTU, causing TLS handshakes and downloads to stall.
 
 ## 0.1.0 — 2026
 

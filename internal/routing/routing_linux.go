@@ -243,9 +243,12 @@ func parseRouteGet(out string) (via, dev string) {
 // default FORWARD policy is DROP (any Docker host: Docker installs
 // iptables-nft chains with a drop policy, and a masquerade rule alone
 // then blackholes client TCP while ICMP — accepted by Docker's own
-// rules — still appears to work). Rules are inserted at the head of
-// FORWARD so they win over Docker's chain jump. Idempotent: existing
-// copies of the same rules are deleted first.
+// rules — still appears to work). It also allows tunnel DNS (UDP/53)
+// into the local dnsproxy on hosts whose INPUT policy is DROP (UFW is
+// a common default on VPS images; without the rule queries arrive on
+// the TUN and are dropped before dnsproxy sees them). Rules are inserted
+// at the head of their chains so they win over the host's policy.
+// Idempotent: existing copies of the same rules are deleted first.
 func SetupServerNAT(subnet, subnet6, outIf, tunIf string) error {
 	const table = "vibe"
 	// Drop the old chain to make the setup idempotent.
@@ -267,6 +270,9 @@ table ip %s {
 	if err := setupForwardAccepts(tunIf); err != nil {
 		return err
 	}
+	if err := setupTunnelDNSAccept(tunIf); err != nil {
+		return err
+	}
 	if subnet6 != "" {
 		if err := setupV6Masquerade(subnet6, outIf); err != nil {
 			return err
@@ -281,8 +287,8 @@ table ip %s {
 func setupForwardAccepts(tunIf string) error {
 	var firstErr error
 	for _, ipt := range []string{"iptables", "ip6tables"} {
-		deleteLike(ipt, nil, "-i", tunIf, "-j", "ACCEPT")
-		deleteLike(ipt, nil, "-o", tunIf, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT")
+		deleteLike(ipt, nil, "FORWARD", "-i", tunIf, "-j", "ACCEPT")
+		deleteLike(ipt, nil, "FORWARD", "-o", tunIf, "-m", "conntrack", "--ctstate", "RELATED,ESTABLISHED", "-j", "ACCEPT")
 		if err := run(ipt, "-I", "FORWARD", "1", "-i", tunIf, "-j", "ACCEPT"); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -293,9 +299,25 @@ func setupForwardAccepts(tunIf string) error {
 	return firstErr
 }
 
+// setupTunnelDNSAccept lets DNS queries arriving from tunnel clients
+// reach the local dnsproxy (UDP/53) even when the host's INPUT policy
+// is DROP, as with UFW's default deny incoming.
+func setupTunnelDNSAccept(tunIf string) error {
+	var firstErr error
+	for _, ipt := range []string{"iptables", "ip6tables"} {
+		spec := []string{"-i", tunIf, "-p", "udp", "--dport", "53", "-j", "ACCEPT"}
+		deleteLike(ipt, nil, "INPUT", spec...)
+		args := append([]string{ipt, "-I", "INPUT", "1"}, spec...)
+		if err := run(args...); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func setupV6Masquerade(subnet6, outIf string) error {
 	spec := []string{"-s", subnet6, "-o", outIf, "-j", "MASQUERADE"}
-	deleteLike("ip6tables", []string{"-t", "nat"}, spec...)
+	deleteLike("ip6tables", []string{"-t", "nat"}, "POSTROUTING", spec...)
 	args := append([]string{"ip6tables", "-t", "nat", "-I", "POSTROUTING", "1"}, spec...)
 	err := run(args...)
 	if err != nil {
@@ -305,11 +327,13 @@ func setupV6Masquerade(subnet6, outIf string) error {
 }
 
 // deleteLike repeatedly deletes identical rules (bounded) so inserts
-// stay idempotent across restarts.
-func deleteLike(ipt string, tableFlag []string, spec ...string) {
+// stay idempotent across restarts. The chain name is part of the -D
+// syntax (iptables -D <CHAIN> <spec>); omitting it made every delete
+// fail and duplicate rules accumulated across restarts.
+func deleteLike(ipt string, tableFlag []string, chain string, spec ...string) {
 	for i := 0; i < 4; i++ {
 		args := append([]string{ipt}, tableFlag...)
-		args = append(args, "-D")
+		args = append(args, "-D", chain)
 		args = append(args, spec...)
 		if err := run(args...); err != nil {
 			return

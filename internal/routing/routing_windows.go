@@ -31,25 +31,109 @@ func netshSetAddr(name string, ip net.IP, mask net.IPMask) error {
 		"name="+name, "static", ip.String(), net.IP(mask).String())
 }
 
-// netshSetMTU sets the interface MTU.
+// netshSetMTU sets the interface MTU for both address families. The
+// IPv4 subinterface command alone leaves the IPv6 interface MTU at its
+// default (65535); IPv6 packets larger than the tunnel MTU are then
+// dropped by the session MTU check and dual-stack browsers hang on
+// IPv6. The IPv6 call is best effort: IPv6 may be disabled on the host.
 func netshSetMTU(name string, mtu int) error {
-	return run("netsh", "interface", "ipv4", "set", "subinterface",
+	if err := run("netsh", "interface", "ipv4", "set", "subinterface",
+		name, "mtu="+fmt.Sprint(mtu), "store=active"); err != nil {
+		return err
+	}
+	_ = run("netsh", "interface", "ipv6", "set", "subinterface",
 		name, "mtu="+fmt.Sprint(mtu), "store=active")
+	return nil
 }
 
-// defaultGateway returns the active IPv4 default gateway.
-func defaultGateway() (string, error) {
-	out, err := exec.Command("route", "print", "0.0.0.0").Output()
+// defaultGateway returns the active IPv4 default gateway and the index
+// of the interface that carries it, ignoring the tunnel interface
+// (tunnelIdx) and routes via the tunnel gateway (tunGW). route print
+// lists interfaces by address, so map the address back to an index.
+func defaultGateway(tunnelIdx int, tunGW string) (string, int, error) {
+	ifaces, err := net.Interfaces()
 	if err != nil {
-		return "", err
+		return "", 0, err
 	}
+	out, err := exec.Command("route", "print", "-4", "0.0.0.0").Output()
+	if err != nil {
+		return "", 0, err
+	}
+	best := -1
+	gw, bestIdx := "", 0
 	for _, line := range strings.Split(string(out), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) >= 5 && fields[0] == "0.0.0.0" && fields[1] == "0.0.0.0" {
-			return fields[2], nil
+		if len(fields) < 5 || fields[0] != "0.0.0.0" || fields[1] != "0.0.0.0" {
+			continue
+		}
+		if fields[2] == tunGW {
+			continue
+		}
+		idx, ok := interfaceIndexByAddr(ifaces, fields[3])
+		if !ok || idx == tunnelIdx {
+			continue
+		}
+		metric, err := strconv.Atoi(fields[4])
+		if err != nil {
+			continue
+		}
+		if best == -1 || metric < best {
+			best, gw, bestIdx = metric, fields[2], idx
 		}
 	}
-	return "", fmt.Errorf("routing: no default gateway found")
+	if gw == "" || bestIdx == 0 {
+		return "", 0, fmt.Errorf("routing: no default gateway found")
+	}
+	return gw, bestIdx, nil
+}
+
+// interfaceIndexByAddr maps an interface IP address (as printed by
+// `route print`) to its interface index.
+func interfaceIndexByAddr(ifaces []net.Interface, ip string) (int, bool) {
+	addr := net.ParseIP(ip)
+	if addr == nil {
+		return 0, false
+	}
+	for _, iface := range ifaces {
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, a := range addrs {
+			ipnet, ok := a.(*net.IPNet)
+			if ok && ipnet.IP.Equal(addr) {
+				return iface.Index, true
+			}
+		}
+	}
+	return 0, false
+}
+
+// resolveServerIPv4 resolves a server host:port host part (or literal
+// IP) to IPv4 literals. route.exe does not resolve hostnames, and the
+// generated client config usually carries a DNS name.
+func resolveServerIPv4(host string) ([]string, error) {
+	if ip := net.ParseIP(host); ip != nil {
+		v4 := ip.To4()
+		if v4 == nil {
+			return nil, fmt.Errorf("routing: server %q has no IPv4 address", host)
+		}
+		return []string{v4.String()}, nil
+	}
+	ips, err := net.LookupIP(host)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			out = append(out, v4.String())
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("routing: server %q has no IPv4 address", host)
+	}
+	return out, nil
 }
 
 // SetupServerTUN is not used on Windows (the server is Linux-only).
@@ -70,13 +154,6 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 			return err
 		}
 	}
-	host, _, err := net.SplitHostPort(serverAddr)
-	if err != nil {
-		host = serverAddr
-	}
-	if dev, err := defaultGateway(); err == nil && dev != "" {
-		_ = run("route", "add", host, "mask", "255.255.255.255", dev)
-	}
 	// Bind the default route to the tunnel interface explicitly by
 	// index. `route add ... <gw> metric 5` without an interface binds
 	// the route to whichever interface Windows picks for the gateway --
@@ -89,6 +166,33 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 		return run("netsh", "interface", "ip", "add", "route",
 			"prefix=0.0.0.0/0", "interface="+name, "nexthop="+gw.String(), "metric=5")
 	}
+
+	// Pin every resolved server endpoint address to the physical
+	// default gateway with an explicit interface and metric. Without
+	// this, new connections to the server (including SSH to it) follow
+	// the tunnel default route and loop back into the tunnel. The old
+	// code passed the raw host part to route.exe, which does not
+	// resolve DNS names, so for the generated config (server is a
+	// DDNS name) the host route was silently never installed.
+	var pinErr error
+	host, _, err := net.SplitHostPort(serverAddr)
+	if err != nil {
+		host = serverAddr
+	}
+	physGW, physIdx, gerr := defaultGateway(idx, gw.String())
+	if gerr != nil {
+		pinErr = gerr
+	} else if ips, rerr := resolveServerIPv4(host); rerr != nil {
+		pinErr = rerr
+	} else {
+		for _, ip := range ips {
+			_ = run("route", "delete", ip, "mask", "255.255.255.255")
+			if err := run("route", "add", ip, "mask", "255.255.255.255", physGW, "metric", "1", "IF", strconv.Itoa(physIdx)); err != nil && pinErr == nil {
+				pinErr = err
+			}
+		}
+	}
+
 	// Clear any stale failed neighbor entry for the gateway first:
 	// a route added on top of an Unreachable neighbor is stillborn.
 	deleteNeighbor(name, gw.String())
@@ -96,7 +200,7 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 		return err
 	}
 	rememberTunnelRoute(gw.String(), idx)
-	return nil
+	return pinErr
 }
 
 func deleteNeighbor(ifaceName, addr string) {

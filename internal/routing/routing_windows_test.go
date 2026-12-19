@@ -20,3 +20,13 @@ func TestFindInterfaceIndex(t *testing.T) {
 		t.Fatal("missing interface must error")
 	}
 }
+
+func TestResolveServerIPv4Literal(t *testing.T) {
+	ips, err := resolveServerIPv4("203.0.113.7")
+	if err != nil || len(ips) != 1 || ips[0] != "203.0.113.7" {
+		t.Fatalf("IPv4 literal: got %v err %v", ips, err)
+	}
+	if _, err := resolveServerIPv4("2001:db8::1"); err == nil {
+		t.Fatal("IPv6-only literal must error for route.exe pinning")
+	}
+}
