@@ -140,6 +140,10 @@ func runClientCtx(parentCtx context.Context, args []string) error {
 		return err
 	}
 	defer iface.Close()
+	// Explicitly drop any tunnel default route before the adapter closes so
+	// the physical default route is back in charge the moment the client
+	// stops (and the Windows route-maintenance ticker cannot recreate it).
+	defer func() { _ = routing.RemoveClientRouting(iface.Name()) }()
 	logger.Printf("tun interface %s ready (mtu %d)", iface.Name(), cc.MTU)
 
 	var pcapWriter *pcap.Writer

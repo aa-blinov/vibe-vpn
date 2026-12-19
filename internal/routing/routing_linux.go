@@ -28,6 +28,10 @@ func run(args ...string) error {
 }
 
 // EnableIPForward turns on IPv4 forwarding for the host.
+// RemoveClientRouting is a no-op on Linux: deleting the TUN interface drops
+// its routes (and the kill-switch table is removed separately).
+func RemoveClientRouting(_ string) error { return nil }
+
 func EnableIPForward() error {
 	return run("sysctl", "-w", "net.ipv4.ip_forward=1")
 }

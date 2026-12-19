@@ -2,10 +2,10 @@
 
 The index of the documents in this folder.
 
-`vibe-vpn` builds a point-to-point IPv4 tunnel between a Linux server and a
-client, and keeps the carrier under the tunnel separate from the session
-above it. The documents here cover the protocol, the guarantees, the
-deployment and the shape of the code.
+`vibe-vpn` builds a point-to-point dual-stack IPv4+IPv6 tunnel between a Linux
+server and a client, and keeps the carrier under the tunnel separate from the
+session above it. The documents here cover the protocol, the guarantees, the
+deployment, the local web dashboard and the shape of the code.
 
 | Document | What it covers |
 | --- | --- |
@@ -34,3 +34,5 @@ selector, the replay window and the handshake cookie, which are the parts
 that cost a rebuild to learn.
 
 Putting it in front of the internet: [deployment.md](deployment.md).
+Watching and configuring it locally: [deployment.md](deployment.md) §4 (the
+`vibe-vpn dashboard` web panel).

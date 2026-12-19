@@ -30,3 +30,28 @@ func TestResolveServerIPv4Literal(t *testing.T) {
 		t.Fatal("IPv6-only literal must error for route.exe pinning")
 	}
 }
+
+func TestRemoveClientRoutingStopsMaintenance(t *testing.T) {
+	stop := make(chan struct{})
+	tunnelRouteState.Lock()
+	tunnelRouteState.gw = "10.77.0.1"
+	tunnelRouteState.idx = 999999 // nonexistent: route.exe delete is a harmless no-op
+	tunnelRouteState.started = true
+	tunnelRouteState.stop = stop
+	tunnelRouteState.Unlock()
+
+	if err := RemoveClientRouting("missing"); err != nil {
+		t.Fatalf("RemoveClientRouting: %v", err)
+	}
+	select {
+	case <-stop:
+	default:
+		t.Fatal("maintenance stop channel was not closed")
+	}
+	tunnelRouteState.Lock()
+	defer tunnelRouteState.Unlock()
+	if tunnelRouteState.gw != "" || tunnelRouteState.idx != 0 || tunnelRouteState.started || tunnelRouteState.stop != nil {
+		t.Fatalf("state not cleared: gw=%q idx=%d started=%v stop=%v",
+			tunnelRouteState.gw, tunnelRouteState.idx, tunnelRouteState.started, tunnelRouteState.stop != nil)
+	}
+}

@@ -239,18 +239,46 @@ var tunnelRouteState struct {
 	gw      string
 	idx     int
 	started bool
+	stop    chan struct{}
 }
 
 func rememberTunnelRoute(gw string, idx int) {
 	tunnelRouteState.Lock()
 	tunnelRouteState.gw = gw
 	tunnelRouteState.idx = idx
-	started := tunnelRouteState.started
-	tunnelRouteState.started = true
-	tunnelRouteState.Unlock()
-	if !started {
-		go tunnelRouteMaintenance()
+	var stop chan struct{}
+	if !tunnelRouteState.started {
+		stop = make(chan struct{})
+		tunnelRouteState.stop = stop
+		tunnelRouteState.started = true
 	}
+	tunnelRouteState.Unlock()
+	if stop != nil {
+		go tunnelRouteMaintenance(stop)
+	}
+}
+
+// RemoveClientRouting removes the tunnel default routes before the adapter is
+// closed. Windows normally drops routes bound to a removed Wintun adapter, but
+// doing it explicitly keeps the physical default route in charge the instant
+// the client stops (or the service is stopped/restarted) and stops the
+// maintenance ticker from recreating the route during teardown.
+func RemoveClientRouting(_ string) error {
+	tunnelRouteState.Lock()
+	gw, idx := tunnelRouteState.gw, tunnelRouteState.idx
+	stop := tunnelRouteState.stop
+	tunnelRouteState.gw = ""
+	tunnelRouteState.idx = 0
+	tunnelRouteState.started = false
+	tunnelRouteState.stop = nil
+	tunnelRouteState.Unlock()
+	if stop != nil {
+		close(stop)
+	}
+	if gw != "" && idx != 0 {
+		deleteTunnelDefaultRoute(gw, idx)
+	}
+	return nil
 }
 
 // tunnelRouteMaintenance keeps the tunnel default route usable.
@@ -277,10 +305,15 @@ func rememberTunnelRoute(gw string, idx int) {
 // then resolves a neighbor per destination IP, every resolution
 // fails the same way, and TCP blackholes while the route looks
 // Alive. Do not "simplify" this back to on-link.
-func tunnelRouteMaintenance() {
+func tunnelRouteMaintenance(stop <-chan struct{}) {
 	ticker := time.NewTicker(20 * time.Second)
 	defer ticker.Stop()
-	for range ticker.C {
+	for {
+		select {
+		case <-stop:
+			return
+		case <-ticker.C:
+		}
 		tunnelRouteState.Lock()
 		gw, idx := tunnelRouteState.gw, tunnelRouteState.idx
 		tunnelRouteState.Unlock()

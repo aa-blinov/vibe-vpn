@@ -81,6 +81,13 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   preserved; the server verifies the migration frame through the normal
   replay window and rejects replays; failed migration falls back to a full
   reconnect.
+- Windows route teardown: `routing.RemoveClientRouting` deletes the tunnel
+  default route and stops the Windows 20-second route-maintenance ticker
+  before the Wintun adapter closes. A clean client/service stop restores the
+  physical default route immediately instead of waiting for adapter removal;
+  the Linux implementation is a no-op (interface deletion drops the routes).
+  Verified live by stopping the Windows SCM service and checking adapter,
+  routes, DNS and direct HTTPS while stopped.
 - Performance gates and stateless-cookie stress tests: `make perf` runs AEAD
   latency (gate 60 µs/op), full client/server loopback UDP pipeline throughput
   (gate 5k pkt/s) and a 20,000-datagram cookie-less first-datagram flood from

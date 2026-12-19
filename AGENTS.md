@@ -178,6 +178,14 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 - **The control socket is world readable and writable.** `ctl.Serve` chmods
   it to 0666 so any local user can read the status or ask the daemon to
   stop. That is deliberate; it exposes counters and nothing else.
+- **The Windows tunnel route is recreated on a ticker and cleaned on exit.**
+  On Windows `tunnelRouteMaintenance` deletes/adds the tunnel default route
+  every 20 s because Windows marks next-hop routes over Wintun Dead; do not
+  delete the neighbor entry or switch to an on-link route (see comments in
+  `routing_windows.go`). `routing.RemoveClientRouting` (called by the client
+  defer before `iface.Close`) stops that ticker and deletes the tunnel default
+  route so stopping the client/service hands the default route back to the
+  physical NIC immediately. Linux's implementation is a no-op.
 - **Routing is done by running `ip`, `sysctl` and `nft`, not by netlink.**
   The host needs iproute2 and nftables, the calls are idempotent, and
   every function returns an error the caller only warns about.

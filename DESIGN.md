@@ -25,6 +25,27 @@ spacing:
 
 ## Overview
 
+**Creative North Star: "night paper with one ember and one sage accent"**
+
+The **local web dashboard** (`vibe-vpn dashboard`, `internal/webui`)
+follows the visual language of the author's speech-diary project: a dark
+night surface (`#070a0e`), warm paper ink (`#f2ecdd`), quiet surfaces
+(`#0c1116`) and hairline rules (`#232d36`), with ember (`#e2674c`) for live
+state and received traffic, sage (`#a9bb95`) for confirmations, send traffic
+and primary buttons, amber (`#d9a441`) for attention and rose (`#e89886`)
+for errors. Headings use Literata (serif editorial tone), the interface uses
+Golos Text and code/logs use the system monospace stack; all fonts are
+self-hosted in the binary (no CDN). The UI copy is Russian, matching the
+speech-diary dashboard.
+
+The CLI, log lines and Prometheus output keep their original plain-text
+conventions below: the binary still writes no ANSI escape sequences to
+stdout/stderr.
+
+The following sections describe the original command-line conventions.
+
+## CLI overview
+
 **Creative North Star: "a line of plain text on a terminal"**
 
 This project has no visual identity. There is no window, no page, no
