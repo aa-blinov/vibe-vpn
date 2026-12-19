@@ -13,7 +13,7 @@ import (
 
 // run executes a command and returns any error.
 func run(args ...string) error {
-	cmd := exec.Command(args[0], args[1:]...)
+	cmd := exec.Command(args[0], args[1:]...) // #nosec G702 G204 -- fixed binaries (netsh/route) with config-derived arguments, mirroring routing_linux.go
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

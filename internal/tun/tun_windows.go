@@ -31,7 +31,7 @@ func Open(name string, _ int) (Device, error) {
 	}
 	session, err := adapter.StartSession(0x400000) // 4 MiB ring
 	if err != nil {
-		adapter.Close()
+		_ = adapter.Close()
 		return nil, fmt.Errorf("tun: start wintun session: %w", err)
 	}
 	return &wintunDevice{adapter: adapter, session: session, name: name}, nil

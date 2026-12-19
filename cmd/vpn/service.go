@@ -48,7 +48,7 @@ func runService(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(cfgAbs); err != nil {
+	if _, err := os.Stat(cfgAbs); err != nil { // #nosec G703 -- operator's own config path from -config
 		return fmt.Errorf("service install: config: %w", err)
 	}
 	exe, err := os.Executable()

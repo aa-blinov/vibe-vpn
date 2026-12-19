@@ -24,7 +24,7 @@ func platformServicePrecheck(exe string) error {
 }
 
 func scRun(args ...string) (string, error) {
-	cmd := exec.Command("sc.exe", args...) // #nosec G204 -- fixed binary, values validated by callers
+	cmd := exec.Command("sc.exe", args...) // #nosec G702 G204 -- fixed sc.exe binary; caller validates the service name and quotes paths
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
