@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -65,7 +66,7 @@ func setupClientCmd(args []string) error {
 	rawServer := fs.String("raw-server", "", "obfs4-style TCP fallback server host:port")
 	udpServer := fs.String("udp-server", "", "UDP fallback server host:port (default: port from the peer directory, else the -server port)")
 	desync := fs.Bool("desync", false, "enable nfqws desync")
-	desyncBin := fs.String("nfqws", "/usr/local/bin/nfqws", "path to the nfqws binary")
+	desyncBin := fs.String("nfqws", platformDefaultDesyncBinary(), "path to the zapret binary (nfqws on Linux, winws2 on Windows)")
 	_ = fs.Parse(args)
 
 	path, err := setupClientDir(*out, *serverAddr, *peer, *rawServer, *udpServer, *desync, *desyncBin, nil)
@@ -215,7 +216,7 @@ func setupClientDir(out, serverAddr, peer, rawServer, udpServer string, desync b
 		}
 	}
 	if desync {
-		cli.Desync = &config.Desync{Enabled: true, NFQWS: nfqws, DPIDesync: "split2", SplitPos: "2"}
+		cli.Desync = generatedDesync(runtime.GOOS, nfqws)
 	}
 	path := filepath.Join(abs, "client.yaml")
 	if err := writeYAML(path, map[string]interface{}{"client": cli}); err != nil {
@@ -244,6 +245,50 @@ func readPeer(dir string) (domain, pubKey, udpPort string, err error) {
 		return "", "", "", fmt.Errorf("peer: peer.txt is incomplete")
 	}
 	return domain, pubKey, udpPort, nil
+}
+
+// platformDefaultDesyncBinary picks the zapret binary name for the host
+// platform: zapret1 nfqws on Linux, zapret2 winws2 on Windows (the
+// Windows distribution has no nfqws; its successor drives desync
+// through WinDivert).
+func platformDefaultDesyncBinary() string {
+	return platformDefaultDesyncBinaryFor(runtime.GOOS)
+}
+
+func platformDefaultDesyncBinaryFor(goos string) string {
+	if goos == "windows" {
+		return "winws2.exe"
+	}
+	return "/usr/local/bin/nfqws"
+}
+
+// defaultLuaDir guesses where the zapret2 lua files live relative to
+// the binary: distributions ship them in a lua/ directory next to the
+// binary, or next to the bin/ directory that holds it (the
+// zapret-discord-youtube layout). The operator can always override
+// lua_dir in the generated config.
+func defaultLuaDir(bin string) string {
+	dir := filepath.Dir(bin)
+	if filepath.Base(dir) == "bin" {
+		return filepath.Join(filepath.Dir(dir), "lua")
+	}
+	return filepath.Join(dir, "lua")
+}
+
+// generatedDesync builds the desync section for a fresh client config.
+// Windows gets a zapret2 multisplit preset (no blob patterns, so it
+// works with a lua dir that only has the library files); Linux keeps
+// the legacy zapret1 split2 defaults existing installs use.
+func generatedDesync(goos, nfqws string) *config.Desync {
+	if goos == "windows" {
+		return &config.Desync{
+			Enabled:  true,
+			NFQWS:    nfqws,
+			Strategy: "multisplit:pos=1",
+			LuaDir:   defaultLuaDir(nfqws),
+		}
+	}
+	return &config.Desync{Enabled: true, NFQWS: nfqws, DPIDesync: "split2", SplitPos: "2"}
 }
 
 func writeYAML(path string, v interface{}) error {

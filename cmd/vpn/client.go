@@ -42,7 +42,7 @@ func runClient(args []string) error {
 	cRawServer := fs.String("raw-server", "", "auto-setup: obfs4-style TCP fallback server host:port")
 	cUDPServer := fs.String("udp-server", "", "auto-setup: UDP fallback server host:port (default: port from the peer directory)")
 	cDesync := fs.Bool("desync", false, "auto-setup: enable nfqws desync")
-	cNfqws := fs.String("nfqws", "/usr/local/bin/nfqws", "auto-setup: path to nfqws")
+	cNfqws := fs.String("nfqws", platformDefaultDesyncBinary(), "auto-setup: path to the zapret binary")
 	cOut := fs.String("out", "./vibe-vpn-client", "auto-setup: output directory")
 	_ = fs.Parse(args)
 
@@ -95,18 +95,21 @@ func runClient(args []string) error {
 		if err != nil {
 			return fmt.Errorf("server port: %w", err)
 		}
-		dm, err := desync.Start(desync.Config{
+		dcfg := desync.Config{
 			Enabled:   true,
 			NFQWS:     cc.Desync.NFQWS,
 			Queue:     cc.Desync.Queue,
 			DPIDesync: cc.Desync.DPIDesync,
 			SplitPos:  cc.Desync.SplitPos,
 			Fooling:   cc.Desync.Fooling,
-		}, dportN, os.Stderr)
+			Strategy:  cc.Desync.Strategy,
+			LuaDir:    cc.Desync.LuaDir,
+		}
+		dm, err := desync.Start(dcfg, dportN, os.Stderr)
 		if err != nil {
 			logger.Printf("warning: DPI desync disabled: %v", err)
 		} else {
-			logger.Printf("DPI desync active for tcp/%d via %s (mode %s)", dportN, cc.Desync.NFQWS, cc.Desync.DPIDesync)
+			logger.Printf("DPI desync active for tcp/%d via %s (mode %s)", dportN, cc.Desync.NFQWS, dcfg.ModeLabel())
 			desyncMgr = dm
 		}
 	}

@@ -55,6 +55,10 @@ func main() {
 		err = runSetup(os.Args[2:])
 	case "enroll":
 		err = runEnroll(os.Args[2:])
+	case "desync":
+		err = runDesync(os.Args[2:])
+	case "service":
+		err = runService(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "quick":
@@ -93,6 +97,10 @@ Usage:
                                             generate a self-signed TLS certificate
   vibe-vpn quick up|down|status --config client.yaml
                                             wg-quick-style client lifecycle (daemon)
+  vibe-vpn desync test -config client.yaml [flags]
+                                            try zapret2 strategy presets against the server endpoint
+  vibe-vpn service install|uninstall|status -config client.yaml
+                                            manage the Windows client service (Linux: systemd units)
 
 Flags:
   -config string       path to YAML configuration file

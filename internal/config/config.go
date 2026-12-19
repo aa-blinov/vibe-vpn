@@ -58,8 +58,13 @@ type Client struct {
 	StatsInterval       int        `yaml:"stats_interval,omitempty"`
 }
 
-// Desync configures the nfqws-based DPI desynchronization of the tunnel's own
-// TCP flow (zapret). Requires root and the nfqws binary.
+// Desync configures the zapret-based DPI desynchronization of the tunnel's
+// own TCP flow. Two generations are supported: legacy zapret1 (nfqws on
+// Linux via an nftables queue, winws on Windows via WinDivert) selected by
+// dpi_desync/split_pos/fooling, and zapret2 (nfqws2 on Linux, winws2 on
+// Windows) selected by strategy, a --lua-desync profile that needs the
+// lua files in lua_dir. Strategy, when set, overrides the legacy fields.
+// Requires root/Administrator and the zapret binary.
 type Desync struct {
 	Enabled   bool   `yaml:"enabled"`
 	NFQWS     string `yaml:"nfqws"`
@@ -67,6 +72,12 @@ type Desync struct {
 	DPIDesync string `yaml:"dpi_desync,omitempty"`
 	SplitPos  string `yaml:"split_pos,omitempty"`
 	Fooling   string `yaml:"fooling,omitempty"`
+	// Strategy is a zapret2 --lua-desync profile, e.g.
+	// "multisplit:pos=1:seqovl=568:seqovl_pattern=tls_4pda:optional=1".
+	Strategy string `yaml:"strategy,omitempty"`
+	// LuaDir holds zapret-lib.lua, zapret-antidpi.lua and optionally
+	// blobs.lua for zapret2 strategies. Required when Strategy is set.
+	LuaDir string `yaml:"lua_dir,omitempty"`
 }
 
 // ApplyDefaults fills in zero fields with sensible defaults.
