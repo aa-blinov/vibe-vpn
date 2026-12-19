@@ -64,6 +64,9 @@ func TestCapabilitiesAndBatchingRoundtrip(t *testing.T) {
 	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
 	client, ctun, assigned := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{})
 	clientIP := waitAssigned(t, assigned)
+	waitFor(t, "server pending count to clear after auth", func() bool {
+		return srv.mgr.Pending() == 0
+	})
 
 	waitFor(t, "client to learn batching capability", func() bool {
 		return client.peerCaps&protocol.CapBatching != 0

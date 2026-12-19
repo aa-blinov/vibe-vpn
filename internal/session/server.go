@@ -334,6 +334,7 @@ func (m *Manager) allocIDLocked() uint32 {
 func (m *Manager) adopt(s *serverSession) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.releasePendingLocked(s)
 	key := base64.RawStdEncoding.EncodeToString(s.clientKey)
 	old := m.byStatic[key]
 	if old != nil && old != s {
@@ -389,19 +390,26 @@ func (m *Manager) adopt(s *serverSession) error {
 }
 
 // remove releases a session's resources.
+// releasePendingLocked moves a session out of the unauthenticated pending
+// pool exactly once (at adopt or teardown). Caller holds m.mu.
+func (m *Manager) releasePendingLocked(s *serverSession) {
+	if !s.pendingCounted {
+		return
+	}
+	s.pendingCounted = false
+	m.pending--
+	if s.pendingIP != "" {
+		m.pendingByIP[s.pendingIP]--
+		if m.pendingByIP[s.pendingIP] <= 0 {
+			delete(m.pendingByIP, s.pendingIP)
+		}
+	}
+}
+
 func (m *Manager) remove(s *serverSession) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if s.pendingCounted {
-		m.pending--
-		if s.pendingIP != "" {
-			m.pendingByIP[s.pendingIP]--
-			if m.pendingByIP[s.pendingIP] <= 0 {
-				delete(m.pendingByIP, s.pendingIP)
-			}
-		}
-		s.pendingCounted = false
-	}
+	m.releasePendingLocked(s)
 	if !s.authenticated {
 		return
 	}
