@@ -18,15 +18,6 @@ import (
 	"github.com/aa-blinov/vibe-vpn/internal/webui"
 )
 
-func writeTempConfig(t *testing.T, content string) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "profile.yaml")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 func testClientYAML(sock string) string {
 	return fmt.Sprintf(`client:
   server: old.example.com:443
