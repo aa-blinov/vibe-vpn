@@ -34,6 +34,7 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 | `cmd/vpn/client.go`, `cmd/vpn/server.go` | The two roles: config validation, TUN, transports, control socket, metrics. |
 | `cmd/vpn/setup.go` | Generates a working config directory for either role. Also the source of the defaults a fresh install gets. |
 | `cmd/vpn/quick.go` | The `wg-quick`-style daemon lifecycle, built on the control socket. |
+| `cmd/vpn/dashboard.go` | `vibe-vpn dashboard`: webui controller, status normalization, config view/edit, Connect/Disconnect. |
 | `internal/crypto/` | The Noise XK wrapper, key encoding, passphrase-encrypted keys, the handshake cookie. |
 | `internal/session/` | The client session loop, the server session manager, the address pool, the counters. |
 | `internal/framing/` | The wire format, the padding policies, the jitter decorator. |
@@ -42,12 +43,25 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 | `internal/tun/` | The Linux TUN device and the Windows Wintun adapter behind one `Device` interface. |
 | `internal/routing/` | `ip`, `sysctl` and `nft` calls for addresses, routes, forwarding and NAT. |
 | `internal/desync/` | Zapret DPI desync: nfqws/nfqws2 + nftables on Linux, winws/winws2 + WinDivert on Windows. |
-| `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket. |
+| `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/`, `internal/webui/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket, the embedded loopback dashboard server. |
 | `test/integration/` | The netns test and the soak test. Both are skipped unless `VPN_INTEGRATION` or `VPN_SOAK` is set. |
 | `docs/` | The protocol specification, the threat model, the deployment guide, the audit status. |
 | `configs/` | The example configurations, with every key commented. |
 
 ## Traps
+
+- **The dashboard is loopback-only and every `/api/` call needs the token.**
+  `internal/webui.Start` rejects non-loopback listen addresses, serves
+  embedded static assets with a strict CSP, and requires `X-Vibe-Token`
+  (random per process, embedded as a `<meta>` in the page) via constant-time
+  compare. The token guards CSRF as well as access. Config views never carry
+  `private_key`/`private_key_encrypted`; `config.Save` validates before
+  atomically replacing the file (canonical YAML, comments lost, secret fields
+  preserved by `cmd/vpn/dashboard.go`). Put new editable fields in the
+  webui view structs, the JS form, `apply*Config`, and the round-trip test.
+  Connect in the dashboard reuses `spawnClientDaemon` and needs the same
+  privileges as the client (root/Administrator); it polls ctl until ready and
+  reports the log tail on failure.
 
 - **An explicit transport selector selects exactly that carrier.** In
   `cmd/vpn/client.go`, `transportPlan` returns only the selected carrier

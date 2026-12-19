@@ -7,12 +7,13 @@
 cli
 
 Two Go binaries in one, `vibe-vpn server` and `vibe-vpn client`, plus the
-tools around them: `setup`, `keygen`, `certgen`, `status` and `quick`. The
-server runs on Linux and needs `/dev/net/tun`, `iproute2` and `nftables`. The
-client runs on Linux with the same TUN device and on Windows with a Wintun
-adapter. There is no graphical interface: the surfaces are the command line,
-the log lines the daemon writes, the Prometheus endpoint on `/metrics` and
-the unix control socket.
+tools around them: `setup`, `keygen`, `certgen`, `status`, `quick` and
+`dashboard`. The server runs on Linux and needs `/dev/net/tun`, `iproute2`
+and `nftables`. The client runs on Linux with the same TUN device and on
+Windows with a Wintun adapter. The surfaces are the command line, the log
+lines the daemon writes, the Prometheus endpoint on `/metrics`, the unix
+control socket, the native desktop clients (WPF on Windows, GTK4 on Linux)
+and the local web dashboard (`vibe-vpn dashboard -config ...`).
 
 ## Users
 
@@ -95,9 +96,12 @@ in `<ctl>.log`, `quick down` asks that daemon to stop through the control
 socket, and `quick status` reads the counters. The same socket answers
 `vibe-vpn status`.
 
-The operator watches the tunnel from three places: the periodic statistics
-line, a snapshot on `SIGUSR1`, and the Prometheus endpoint when `metrics` is
-set. The server re-reads its config file on `SIGHUP` and applies the peer
+The operator watches the tunnel from the periodic statistics line, a
+snapshot on `SIGUSR1`, the Prometheus endpoint when `metrics` is set, and
+`vibe-vpn dashboard -config client.yaml` (or a server config), which serves
+an embedded web dashboard on a loopback address with live throughput,
+counters, logs, Connect/Disconnect for the client and a validated profile
+editor. The server re-reads its config file on `SIGHUP` and applies the peer
 allowlist from it.
 
 `vibe-vpn.sh` is the path most operators take: it asks for the domain, the
@@ -145,6 +149,11 @@ Confirmed by the code:
   nftables rule and the process removed on exit.
 - A Prometheus endpoint restricted to loopback, a control socket, statistics
   lines, and `SIGUSR1` and `SIGHUP` handling.
+- A local web dashboard (`vibe-vpn dashboard`) bound to loopback with a
+  per-process API token, embedded HTML/CSS/JS (no external assets), live
+  status and log tail, client Connect/Disconnect over the existing quick/ctl
+  path, and an editable view of client or server profiles that validates
+  through `config.Save` and preserves private keys.
 - Releases for linux/amd64, linux/arm64 and windows/amd64, as tarballs,
   `.deb`, `.rpm` and a zip, plus an installer that verifies the SHA-256.
 - A Docker recipe for the server and the client.
@@ -167,8 +176,9 @@ Deliberately not true, and worth knowing before a change:
   without leak protection there.
 - Multi-server roaming/clustering does not exist: one server per client
   config, with transport fallback inside that server. Key enrollment is
-  CLI-driven (`enroll`), there is no web management panel (the loopback
-  metrics endpoint gained a read-only status page, nothing more).
+  CLI-driven (`enroll`); the web dashboard is a loopback-only single-profile
+  operator surface with no user accounts or remote access, and it edits
+  existing profiles without generating or exposing private keys.
 - The server is Linux-only, and the desync path needs the nfqws binary
   built from zapret.
 - The client needs root or `CAP_NET_ADMIN`, on the host that owns the

@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="text-scale" content="scale">
+<meta name="theme-color" content="#070a0e">
+<meta name="vibe-token" content="{{.Token}}">
+<title>vibe-vpn — панель туннеля</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-inner">
+    <a class="brand" href="#" data-tab-link="overview" aria-label="vibe-vpn — обзор">
+      <span class="brand-name">vibe-vpn</span>
+      <span class="brand-note">туннель</span>
+    </a>
+
+    <nav class="tabs" role="tablist" aria-label="Разделы панели">
+      <button class="tab active" role="tab" aria-selected="true" data-tab="overview">Обзор</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="configure">Настройки</button>
+      <button class="tab" role="tab" aria-selected="false" data-tab="logs">Журнал</button>
+    </nav>
+
+    <div class="top-meta">
+      <span id="configChip" class="chip config-chip" title="">config.yaml</span>
+      <span id="roleBadge" class="badge">—</span>
+      <span id="clock" class="clock">--:--:--</span>
+    </div>
+  </div>
+</header>
+
+<main class="shell">
+  <section id="tab-overview" class="tab-panel active" role="tabpanel">
+    <section class="hero">
+      <div class="hero-main">
+        <div class="eyebrow">Состояние туннеля</div>
+        <div class="hero-title">
+          <span id="statusDot" class="status-dot"></span>
+          <span id="heroState">Подключаемся…</span>
+        </div>
+        <p id="heroDetail" class="hero-detail">Читаем конфигурацию…</p>
+        <div id="heroChips" class="hero-chips"></div>
+      </div>
+      <div id="heroActions" class="hero-actions">
+        <button id="connectBtn" class="btn primary" type="button">Подключить</button>
+        <button id="disconnectBtn" class="btn outline" type="button">Отключить</button>
+      </div>
+      <div id="serverNote" class="server-note" hidden>
+        Сервером управляет сервисный менеджер.<br>
+        Здесь — живое состояние и настройка профиля.
+      </div>
+    </section>
+
+    <section class="metric-grid" aria-label="Метрики">
+      <article class="metric">
+        <div class="metric-head">
+          <span class="metric-marker down" aria-hidden="true">↓</span>
+          <span class="metric-label">Загрузка</span>
+        </div>
+        <div id="downRate" class="metric-value">—</div>
+        <div id="downSub" class="metric-sub">ждём первые отсчёты</div>
+      </article>
+      <article class="metric">
+        <div class="metric-head">
+          <span class="metric-marker up" aria-hidden="true">↑</span>
+          <span class="metric-label">Отдача</span>
+        </div>
+        <div id="upRate" class="metric-value">—</div>
+        <div id="upSub" class="metric-sub">ждём первые отсчёты</div>
+      </article>
+      <article class="metric">
+        <div class="metric-head">
+          <span class="metric-marker rtt" aria-hidden="true">◷</span>
+          <span class="metric-label" id="thirdMetricLabel">Задержка</span>
+        </div>
+        <div id="thirdMetricValue" class="metric-value">—</div>
+        <div id="thirdMetricSub" class="metric-sub">—</div>
+      </article>
+      <article class="metric">
+        <div class="metric-head">
+          <span class="metric-marker drop" aria-hidden="true">·</span>
+          <span class="metric-label" id="fourthMetricLabel">Потери</span>
+        </div>
+        <div id="fourthMetricValue" class="metric-value">0</div>
+        <div id="fourthMetricSub" class="metric-sub">пакетов отброшено</div>
+      </article>
+    </section>
+
+    <div class="grid main-grid">
+      <article class="panel chart-card">
+        <div class="panel-head">
+          <div>
+            <h2>Скорость</h2>
+            <p class="muted">Байт в секунду через туннель</p>
+          </div>
+          <div class="legend" aria-hidden="true">
+            <span><i class="legend-dot rx"></i>приём</span>
+            <span><i class="legend-dot tx"></i>отдача</span>
+          </div>
+        </div>
+        <div class="chart-wrap">
+          <canvas id="rateChart" aria-label="График скорости"></canvas>
+        </div>
+        <div class="chart-foot">
+          <span>последние 60 секунд</span>
+          <span id="chartPeak">пик —</span>
+        </div>
+      </article>
+
+      <aside class="panel details-card">
+        <div class="panel-head">
+          <div>
+            <h2>Подключение</h2>
+            <p class="muted" id="detailsSub">Активный профиль</p>
+          </div>
+        </div>
+        <dl id="detailsList" class="details-list"></dl>
+        <div id="sessionStats" class="stat-tiles"></div>
+      </aside>
+    </div>
+
+    <div class="grid two-col">
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Последние записи</h2>
+            <p class="muted" id="miniLogPath">хвост журнала демона</p>
+          </div>
+          <button class="link-btn" type="button" data-goto="logs">Открыть журнал →</button>
+        </div>
+        <pre id="miniLog" class="logbox">Записей пока нет.</pre>
+      </article>
+
+      <article class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Снимок статуса</h2>
+            <p class="muted">ответ сокета управления</p>
+          </div>
+          <button id="copyRaw" class="link-btn" type="button">Копировать</button>
+        </div>
+        <pre id="rawStatus" class="rawbox">Ответа пока нет.</pre>
+      </article>
+    </div>
+  </section>
+
+  <section id="tab-configure" class="tab-panel" role="tabpanel">
+    <div class="config-head">
+      <div>
+        <div class="eyebrow">Настройки</div>
+        <h1>Профиль подключения</h1>
+        <p class="muted" id="configPathLabel">—</p>
+      </div>
+      <div class="config-actions">
+        <span id="dirtyFlag" class="dirty-flag" hidden>Есть несохранённые изменения</span>
+        <button id="reloadCfgBtn" class="btn outline small" type="button">Перезагрузить</button>
+        <button id="saveCfgBtn" class="btn primary small" type="button">Сохранить изменения</button>
+      </div>
+    </div>
+    <div id="configToast" class="inline-toast" hidden></div>
+    <div id="configForm" class="config-form">
+      <div class="panel empty">Загружаем настройки…</div>
+    </div>
+  </section>
+
+  <section id="tab-logs" class="tab-panel" role="tabpanel">
+    <article class="panel logs-card">
+      <div class="panel-head">
+        <div>
+          <div class="eyebrow">Диагностика</div>
+          <h1>Журнал демона</h1>
+          <p class="muted" id="logPathLabel">—</p>
+        </div>
+        <div class="log-controls">
+          <label class="check-inline">
+            <input id="followTail" type="checkbox" checked>
+            <span>Следовать за хвостом</span>
+          </label>
+          <button id="refreshLogsBtn" class="btn outline small" type="button">Обновить</button>
+        </div>
+      </div>
+      <pre id="fullLog" class="logbox tall">Записей пока нет.</pre>
+    </article>
+  </section>
+</main>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<script src="/app.js" defer></script>
+</body>
+</html>

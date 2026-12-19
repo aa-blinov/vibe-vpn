@@ -67,6 +67,8 @@ func main() {
 		err = runService(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
+	case "dashboard":
+		err = runDashboard(os.Args[2:])
 	case "quick":
 		err = runQuick(os.Args[2:])
 	case "version", "--version", "-V":
@@ -103,6 +105,8 @@ Usage:
                                             generate a self-signed TLS certificate
   vibe-vpn quick up|down|status --config client.yaml
                                             wg-quick-style client lifecycle (daemon)
+  vibe-vpn dashboard --config client.yaml [-listen 127.0.0.1:8787]
+                                            local web dashboard: status, logs, connect and config editor
   vibe-vpn ssh [-config client.yaml] [user@]host [ssh-args...]
                                             ensure the tunnel is up, then exec the system ssh
   vibe-vpn desync test -config client.yaml [flags]

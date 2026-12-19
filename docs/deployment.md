@@ -118,7 +118,21 @@ auto-start LocalSystem service (with restart-on-failure), and
 config given at install time; edit that file and restart the service to
 change settings. Linux keeps using the shipped systemd units.
 
-## 4. What still needs a human on a real network
+## 4. Local dashboard
+
+`vibe-vpn dashboard -config client.yaml` (or a server config) serves an
+embedded web dashboard on `http://127.0.0.1:8787` by default. Use
+`-listen 127.0.0.1:PORT` to change the loopback port; non-loopback addresses
+are rejected on purpose. The page shows live status from the control socket,
+throughput, RTT and counters, the tail of `<ctl>.log`, and lets the client
+connect/disconnect and edit the profile. Connect starts the client daemon
+directly with the same privileges as `vibe-vpn client` (root on Linux,
+Administrator on Windows), while Disconnect goes through the control socket.
+Saving configuration validates the result with the normal config validator;
+private keys stay in the file and are not shown in the browser. Remote access
+is not supported: tunnel to it with ssh port-forwarding if needed.
+
+## 5. What still needs a human on a real network
 
 The configuration and unit/integration tests here prove the mechanics (server
 serves multiple transports; client fails over). They do **not** prove that a

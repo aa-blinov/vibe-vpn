@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 
@@ -35,7 +36,7 @@ const (
 type Client struct {
 	Server              string     `yaml:"server"`
 	Transport           string     `yaml:"transport,omitempty"` // udp | tls | raw
-	PrivateKey          string     `yaml:"private_key"`
+	PrivateKey          string     `yaml:"private_key,omitempty"`
 	PrivateKeyEncrypted string     `yaml:"private_key_encrypted,omitempty"` // passphrase-protected key blob
 	ServerPublicKey     string     `yaml:"server_public_key"`
 	MTU                 int        `yaml:"mtu"`
@@ -105,7 +106,7 @@ type ClientTLS struct {
 type Server struct {
 	Listen              string   `yaml:"listen"`
 	Transport           string   `yaml:"transport,omitempty"` // udp | tls | raw
-	PrivateKey          string   `yaml:"private_key"`
+	PrivateKey          string   `yaml:"private_key,omitempty"`
 	PrivateKeyEncrypted string   `yaml:"private_key_encrypted,omitempty"` // passphrase-protected key blob
 	Interface           string   `yaml:"interface"`
 	Subnet              string   `yaml:"subnet"`
@@ -164,8 +165,69 @@ type Shaping struct {
 
 // File is the top-level configuration document.
 type File struct {
-	Client *Client `yaml:"client"`
-	Server *Server `yaml:"server"`
+	Client *Client `yaml:"client,omitempty"`
+	Server *Server `yaml:"server,omitempty"`
+}
+
+// Save validates and writes f to path atomically, creating the file with mode
+// 0600 because it usually holds a private key. It writes canonical YAML, so
+// comments in a hand-edited file are not preserved.
+func Save(path string, f *File) error {
+	if f == nil || (f.Client == nil && f.Server == nil) {
+		return errors.New("config: file must contain a client or server section")
+	}
+	if f.Client != nil && f.Server != nil {
+		return errors.New("config: file must contain only one of client or server")
+	}
+	if f.Client != nil {
+		if err := f.Client.Validate(); err != nil {
+			return err
+		}
+	}
+	if f.Server != nil {
+		if err := f.Server.Validate(); err != nil {
+			return err
+		}
+	}
+	raw, err := yaml.Marshal(f)
+	if err != nil {
+		return fmt.Errorf("config: encode: %w", err)
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(abs), ".vibe-vpn-*.yaml")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil && !errors.Is(err, os.ErrPermission) {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(raw); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, abs); err != nil {
+		return fmt.Errorf("config: save %s: %w", abs, err)
+	}
+	cleanup = false
+	return nil
 }
 
 // Load reads a YAML file, unmarshals it and fills in defaults.

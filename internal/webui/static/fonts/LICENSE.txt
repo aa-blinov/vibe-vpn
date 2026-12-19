@@ -1,0 +1,8 @@
+Golos Text — Copyright The Golos Text Project Authors (https://github.com/googlefonts/golos-text)
+Literata — Copyright The Literata Project Authors (https://github.com/googlefonts/literata)
+
+Both families are licensed under the SIL Open Font License, Version 1.1:
+https://openfontlicense.org
+
+The .woff2 files here are the Cyrillic and Latin subsets served by Google Fonts
+(variable weight: Golos Text 400–900, Literata 400–600 roman and italic).

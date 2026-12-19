@@ -129,6 +129,11 @@ same session layer and the same three carriers.
   windows, assigned addresses and rekey state survive the switch; a replayed
   migration frame is rejected and a failed migration falls back to a full
   reconnect.
+- **Ships a local web dashboard.** `vibe-vpn dashboard -config client.yaml`
+  serves a loopback-only control deck at `http://127.0.0.1:8787` with live
+  throughput, RTT, counters, logs, Connect/Disconnect and a validated profile
+  editor for client and server configs. The JSON API requires a per-process
+  token embedded in the page, and private keys never leave the config file.
 - **Runs as a service.** `vibe-vpn quick up|down|status` manages the client
   as a background daemon, systemd units ship for both roles, and
   `vibe-vpn status` reads a running daemon through a control socket.
@@ -210,7 +215,7 @@ assigns the tunnel address in the first encrypted frame.
 
 | Path | What it holds |
 | --- | --- |
-| `cmd/vpn/` | The CLI: `server`, `client`, `setup`, `enroll`, `keygen`, `certgen`, `status`, `quick`. |
+| `cmd/vpn/` | The CLI: `server`, `client`, `setup`, `enroll`, `keygen`, `certgen`, `status`, `dashboard`, `quick`. |
 | `internal/crypto/` | The Noise handshake wrapper, key encoding, passphrase-encrypted keys, handshake cookies. |
 | `internal/session/` | The session state machine, the server session manager, the address pool, the statistics. |
 | `internal/framing/` | The wire format, the padding policies, the jitter decorator. |
@@ -219,7 +224,7 @@ assigns the tunnel address in the first encrypted frame.
 | `internal/tun/` | The Linux TUN device and the Windows Wintun adapter. |
 | `internal/routing/` | TUN addresses, routes, IPv4 forwarding and nftables NAT, run through `ip`, `sysctl` and `nft`. |
 | `internal/desync/` | The nfqws integration for DPI desync of the tunnel's own TCP flow. |
-| `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket. |
+| `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/`, `internal/webui/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket and the embedded local dashboard. |
 | `docs/` | The protocol specification, the threat model, the deployment guide and the audit status. |
 
 ## Configuration
