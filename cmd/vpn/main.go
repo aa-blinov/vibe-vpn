@@ -37,6 +37,9 @@ var (
 )
 
 func main() {
+	if runAsService() {
+		return
+	}
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -55,6 +58,8 @@ func main() {
 		err = runSetup(os.Args[2:])
 	case "enroll":
 		err = runEnroll(os.Args[2:])
+	case "ssh":
+		err = runSSH(os.Args[2:])
 	case "desync":
 		err = runDesync(os.Args[2:])
 	case "service":
@@ -97,6 +102,8 @@ Usage:
                                             generate a self-signed TLS certificate
   vibe-vpn quick up|down|status --config client.yaml
                                             wg-quick-style client lifecycle (daemon)
+  vibe-vpn ssh [-config client.yaml] [user@]host [ssh-args...]
+                                            ensure the tunnel is up, then exec the system ssh
   vibe-vpn desync test -config client.yaml [flags]
                                             try zapret2 strategy presets against the server endpoint
   vibe-vpn service install|uninstall|status -config client.yaml

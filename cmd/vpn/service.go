@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 )
 
 // runService manages the Windows client service: a LocalSystem service
@@ -75,9 +76,34 @@ func runService(args []string) error {
 	return nil
 }
 
+// looksLikeServiceExists recognises the sc.exe "already exists" failure
+// so install can degrade into reconfigure-and-start. That is what makes
+// `service install` idempotent enough for a Connect button to call it.
+func looksLikeServiceExists(out string) bool {
+	return strings.Contains(strings.ToLower(out), "already exists")
+}
+
 var serviceNameRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*$`)
 
 func validServiceName(s string) bool { return serviceNameRe.MatchString(s) }
+
+// clientArgsFromService turns the service process's own command line
+// into the argument list runClientCtx expects. SCM does NOT forward
+// the tokens after the binary path in binPath as ServiceMain
+// arguments (those only arrive when StartService is called with
+// explicit arguments), but they are present in os.Args since the
+// installer registers: <exe> client --config <path>. So: drop the
+// program name (or service name), then the leading "client" verb.
+func clientArgsFromService(args []string) []string {
+	rest := args
+	if len(rest) > 0 {
+		rest = rest[1:]
+	}
+	if len(rest) > 0 && rest[0] == "client" {
+		rest = rest[1:]
+	}
+	return rest
+}
 
 // serviceBinPath quotes both paths: sc.exe binPath is a single string
 // the Service Control Manager re-parses, and install paths routinely

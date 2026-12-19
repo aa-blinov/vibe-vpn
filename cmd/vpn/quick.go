@@ -68,21 +68,32 @@ func quickUp(cc *config.Client, cfgPath string) error {
 	if s, err := ctl.Query(cc.Ctl); err == nil {
 		return fmt.Errorf("quick: a client is already running:\n%s", s)
 	}
-
-	absCfg, err := filepath.Abs(cfgPath)
+	pid, logPath, err := spawnClientDaemon(cc, cfgPath)
 	if err != nil {
 		return err
 	}
+	fmt.Printf("started client (pid %d), logs: %s\n", pid, logPath)
+	return nil
+}
+
+// spawnClientDaemon starts the client detached (outliving this process)
+// with output appended to <ctl>.log. It does not check whether a client
+// is already running; callers that care query the ctl socket first.
+func spawnClientDaemon(cc *config.Client, cfgPath string) (int, string, error) {
+	absCfg, err := filepath.Abs(cfgPath)
+	if err != nil {
+		return 0, "", err
+	}
 	exe, err := os.Executable()
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	logPath := cc.Ctl + ".log"
 	// #nosec G304,G703 -- logPath is derived from the operator's config ctl
 	// socket (path comes from the operator, never from untrusted input).
 	logf, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
-		return err
+		return 0, "", err
 	}
 	defer logf.Close()
 
@@ -93,12 +104,12 @@ func quickUp(cc *config.Client, cfgPath string) error {
 	cmd.Stderr = logf
 	cmd.SysProcAttr = detachAttr()
 	if err := cmd.Start(); err != nil {
-		return err
+		return 0, "", err
 	}
+	pid := cmd.Process.Pid
 	// Release the child so it outlives this process.
 	_ = cmd.Process.Release()
-	fmt.Printf("started client (pid %d), logs: %s\n", cmd.Process.Pid, logPath)
-	return nil
+	return pid, logPath, nil
 }
 
 // quickStatus queries the running client's control socket.

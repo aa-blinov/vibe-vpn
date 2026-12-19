@@ -32,6 +32,17 @@ import (
 )
 
 func runClient(args []string) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runClientCtx(ctx, args)
+}
+
+// runClientCtx is runClient with the shutdown context supplied by the
+// caller: signals on a console, the SCM stop request under the Windows
+// service (service_svc_windows.go). Cancelling the context — or the
+// ctl "stop" request, which cancels the child context below — runs the
+// same graceful teardown either way.
+func runClientCtx(parentCtx context.Context, args []string) error {
 	fs := flag.NewFlagSet("client", flag.ExitOnError)
 	cfgPath := fs.String("config", "", "path to client YAML configuration")
 	statsInterval := fs.Int("stats-interval", 0, "override statistics logging interval (seconds)")
@@ -172,9 +183,9 @@ func runClient(args []string) error {
 		Log:               logger,
 	})
 
-	// Control context; cancelling it (Ctrl-C, SIGTERM, or a ctl "stop" request)
-	// shuts the client down gracefully.
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Control context; cancelling it (parent shutdown, or a ctl "stop"
+	// request) shuts the client down gracefully.
+	ctx, stop := context.WithCancel(parentCtx)
 	defer stop()
 
 	// Optional control socket for `vibe-vpn status`.

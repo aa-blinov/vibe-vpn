@@ -34,7 +34,15 @@ func scRun(args ...string) (string, error) {
 
 func platformServiceInstall(name, binPath string) error {
 	out, err := scRun("create", name, "binPath=", binPath, "start=", "auto", "DisplayName=", "vibe-vpn client")
-	if err != nil {
+	if err != nil && looksLikeServiceExists(out) {
+		// Already installed (maybe from an older binary location or
+		// config): repoint it instead of failing, so repeat installs
+		// — including a UI Connect button — are safe to press twice.
+		out, err = scRun("config", name, "binPath=", binPath, "start=", "auto")
+		if err != nil {
+			return fmt.Errorf("sc config (service exists but could not be updated): %w: %s", err, out)
+		}
+	} else if err != nil {
 		return fmt.Errorf("sc create: %w: %s", err, out)
 	}
 	if out, err := scRun("description", name, "vibe-vpn client (Wintun tunnel, runs the client config given at install time)"); err != nil {
