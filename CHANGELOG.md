@@ -57,6 +57,19 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 - UDP transport sockets now request 4 MiB send/receive buffers.
   Kernel defaults hold only ~150 tunnel datagrams, so bulk bursts that
   outrun the session goroutines were dropped silently by the kernel.
+- Windows tunnel default route died ~90 seconds after being added:
+  Windows marks next-hop routes via Wintun interfaces Dead because its
+  neighbor-reachability probes for the gateway (ARP) are dropped by the
+  L3 miniport and can never be answered, after which traffic silently
+  falls back to the physical default route. The route is now installed
+  with `route add ... IF <index>` and refreshed by a maintenance loop
+  every 20 seconds. (The on-link variant without a next hop is worse:
+  the route reads Alive while per-destination neighbor resolution
+  blackholes TCP, so do not switch to it.)
+- Windows IPv6 setup never took effect: the netsh ipv6 calls used
+  `name=`/`next_hop=` parameter names netsh rejects with its usage
+  text, so the ULA address and default route were never configured.
+  They now use `interface=`/`nexthop=`.
 
 ## 0.1.0 — 2026
 

@@ -8,7 +8,10 @@ import (
 	"fmt"
 	"net"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 // run executes a command and returns any error.
@@ -74,13 +77,100 @@ func SetupClientTUN(name string, clientIP net.IP, prefix int, gw net.IP, serverA
 	if dev, err := defaultGateway(); err == nil && dev != "" {
 		_ = run("route", "add", host, "mask", "255.255.255.255", dev)
 	}
-	// Bind the default route to the tunnel interface explicitly.
-	// `route add ... <gw> metric 5` without an interface binds the
-	// route to whichever interface Windows picks for the gateway --
+	// Bind the default route to the tunnel interface explicitly by
+	// index. `route add ... <gw> metric 5` without an interface binds
+	// the route to whichever interface Windows picks for the gateway --
 	// in practice the physical NIC, where it loses (metric 25+5) to
 	// the physical default route (25) and carries no tunnel traffic.
-	return run("netsh", "interface", "ip", "add", "route",
-		"prefix=0.0.0.0/0", "interface="+name, "nexthop="+gw.String(), "metric=5")
+	idx, err := interfaceIndexByName(name)
+	if err != nil {
+		// No index, no maintenance loop: fall back to the netsh form,
+		// which binds by interface name and at least installs once.
+		return run("netsh", "interface", "ip", "add", "route",
+			"prefix=0.0.0.0/0", "interface="+name, "nexthop="+gw.String(), "metric=5")
+	}
+	if err := addTunnelDefaultRoute(gw.String(), idx); err != nil {
+		return err
+	}
+	rememberTunnelRoute(gw.String(), idx)
+	return nil
+}
+
+func addTunnelDefaultRoute(gw string, idx int) error {
+	return run("route", "add", "0.0.0.0", "mask", "0.0.0.0", gw, "metric", "5", "IF", strconv.Itoa(idx))
+}
+
+func deleteTunnelDefaultRoute(gw string, idx int) {
+	_ = run("route", "delete", "0.0.0.0", "mask", "0.0.0.0", gw, "IF", strconv.Itoa(idx))
+}
+
+func interfaceIndexByName(name string) (int, error) {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return 0, err
+	}
+	return findInterfaceIndex(ifaces, name)
+}
+
+func findInterfaceIndex(ifaces []net.Interface, name string) (int, error) {
+	for _, iface := range ifaces {
+		if iface.Name == name {
+			return iface.Index, nil
+		}
+	}
+	return 0, fmt.Errorf("routing: interface %q not found", name)
+}
+
+// tunnelRouteState holds the current default-route parameters for the
+// maintenance loop below.
+var tunnelRouteState struct {
+	sync.Mutex
+	gw      string
+	idx     int
+	started bool
+}
+
+func rememberTunnelRoute(gw string, idx int) {
+	tunnelRouteState.Lock()
+	tunnelRouteState.gw = gw
+	tunnelRouteState.idx = idx
+	started := tunnelRouteState.started
+	tunnelRouteState.started = true
+	tunnelRouteState.Unlock()
+	if !started {
+		go tunnelRouteMaintenance()
+	}
+}
+
+// tunnelRouteMaintenance keeps the tunnel default route fresh. Windows
+// marks next-hop routes via Wintun interfaces Dead after roughly 90
+// seconds: its neighbor-reachability probes for the gateway are ARP
+// frames the L3 miniport drops, so no probe is ever answered (verified
+// with a tcpdump on the server: zero probe packets arrive) and the
+// route silently stops being selected, falling back to the physical
+// default. A permanent neighbor entry does not help either — the
+// adapter has no L2 address to store. Delete+re-add on a 20s tick
+// keeps the route perpetually younger than its death timer; the gap
+// between delete and add is milliseconds, and established flows keep
+// working across the replacement.
+//
+// Note the on-link variant (no next hop) is NOT a fix: Windows then
+// resolves a neighbor per destination IP, every resolution fails the
+// same way, and TCP blackholes while the route looks Alive. Do not
+// "simplify" this back to on-link.
+func tunnelRouteMaintenance() {
+	ticker := time.NewTicker(20 * time.Second)
+	defer ticker.Stop()
+	for range ticker.C {
+		tunnelRouteState.Lock()
+		gw, idx := tunnelRouteState.gw, tunnelRouteState.idx
+		tunnelRouteState.Unlock()
+		if gw == "" || idx == 0 {
+			continue
+		}
+		deleteTunnelDefaultRoute(gw, idx)
+		_ = addTunnelDefaultRoute(gw, idx)
+	}
 }
 
 // SetupServerTUN6 is not used on Windows (the server is Linux-only).
@@ -92,12 +182,16 @@ func SetupClientTUN6(name string, ip6, gw6 net.IP, prefix int) error {
 	if ip6 == nil || gw6 == nil {
 		return nil
 	}
+	// netsh ipv6 uses interface=/nexthop= parameter names; the
+	// name=/next_hop= forms used previously were rejected with the
+	// netsh usage text, so the IPv6 address and route were never
+	// actually configured (errors only surfaced as a warning log).
 	if err := run("netsh", "interface", "ipv6", "set", "address",
-		"name="+name, "address="+fmt.Sprintf("%s/%d", ip6.String(), prefix)); err != nil {
+		"interface="+name, "address="+fmt.Sprintf("%s/%d", ip6.String(), prefix)); err != nil {
 		return err
 	}
 	return run("netsh", "interface", "ipv6", "add", "route",
-		"::/0", "name="+name, "next_hop="+gw6.String(), "metric=5")
+		"prefix=::/0", "interface="+name, "nexthop="+gw6.String(), "metric=5")
 }
 
 // SetupClientDNS points the interface's DNS at the tunnel gateway.
