@@ -4,16 +4,18 @@ Experimental Android MVP: a `VpnService` shell around the same Go session
 layer and transports as the desktop client. It is built and tested entirely
 inside Docker, including a headless x86_64 emulator with KVM. A debug-signed
 APK is attached to GitHub releases from v0.3.0 onwards
-(`vibe-vpn-v0.3.0-android-debug.apk`); install it via sideload after allowing
-unknown sources, then paste the client YAML (or a QR-scanned config) in the
-editor and press «Подключить».
+(`vibe-vpn-v0.3.0-android-debug.apk`, `vibe-vpn-v0.3.1-android-debug.apk`).
+Install it via sideload after allowing unknown sources, then scan the config
+QR with the in-app «Сканировать QR» button (or paste the YAML / pick a YAML or
+QR image with «Файл / QR») and press «Подключить». The UI uses the
+speech-diary night/paper/ember/sage palette of the desktop dashboard.
 
 ## Layout
 
 | Path | What it is |
 | --- | --- |
 | `mobile/session.go` | gomobile-bind library: `describeConfig`, `start`, `Session.status/logs/stop`. Loads client YAML, wraps the `VpnService` TUN fd as a `tun.Device`, dials through `internal/clientdial`, runs `session.NewClient`. |
-| `app/` | Minimal Java `MainActivity` + `TunnelService` (no AndroidX/Gradle): YAML editor, connect/disconnect, live status/logs, foreground notification. |
+| `app/` | Java `MainActivity` + `TunnelService` + `ScanActivity` (no AndroidX/Gradle): speech-diary night/paper/ember/sage UI, YAML editor, camera QR scanner (`app/libs/core-3.5.3.jar`, ZXing Core Apache-2.0), YAML/QR image file import, connect/disconnect, live status/logs, foreground notification. |
 | `build-apk.sh` | Builds the AAR with `gomobile bind`, compiles resources with `aapt2`, packages/dex/signs the debug APK without Gradle. |
 | `test-in-docker.sh` | Boots the emulator, starts a real `vibe-vpn server` in the container, installs the APK, starts the VPN via `adb`, waits for the handshake and checks `ping` through the tunnel. |
 | `run-docker-test.sh` | Host wrapper that builds the image/APK and runs the emulator test. |
@@ -97,8 +99,11 @@ client:
 ```
 
 The app reads the YAML from its internal `files/client.yaml` or the editor on
-the screen. Keys stay in app-private storage; encrypted `private_key_encrypted`
-is supported via the passphrase field. TLS is supported by the bridge, but
+the screen. «Сканировать QR» opens the camera scanner (ZXing Core); «Файл / QR»
+uses the system file picker to import a YAML file or decode a QR PNG/JPEG
+image. The QR contains the YAML config text itself. Keys stay in app-private
+storage; encrypted `private_key_encrypted` is supported via the passphrase
+field. TLS is supported by the bridge, but
 `tls.ca` must point to a file readable inside the app sandbox (for example
 pushed with `adb shell run-as com.vibevpn.android ...`), or use
 `tls.insecure: true` for lab servers only.

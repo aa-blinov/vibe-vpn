@@ -15,6 +15,13 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
+- Android UI v0.3.1: the app uses the speech-diary night/paper/ember/sage
+  palette (hero connection card with traffic/ping tiles, profile and log
+  cards); «Сканировать QR» opens a camera QR scanner and «Файл / QR» imports a
+  YAML file or decodes a QR PNG/JPEG via ZXing Core 3.5.3
+  (`clients/android/app/libs/core-3.5.3.jar`, Apache-2.0, the only Java
+  dependency; APK still built with javac+d8). Emulator test verifies QR image
+  decode matches the YAML profile exactly.
 - Experimental Android client (`clients/android`): a gomobile-bind library
   (`clients/android/mobile`) wraps the existing Go session and the shared
   dialer (extracted to `internal/clientdial`), adapts the `VpnService` TUN fd

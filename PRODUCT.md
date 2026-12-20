@@ -175,7 +175,9 @@ Confirmed by the code:
   `.deb`, `.rpm` and a zip, plus an installer that verifies the SHA-256.
 - An experimental Android client (`clients/android`): a gomobile-bind bridge
   over `internal/session` and the shared `internal/clientdial` dialer inside a
-  Java `VpnService` app. The app edits a client YAML, connects/disconnects,
+  Java `VpnService` app in the speech-diary night/paper/ember/sage palette.
+  The app edits a client YAML, scans it from a camera QR code or a QR image
+  file (ZXing Core 3.5.3), connects/disconnects,
   shows live status/logs and a foreground notification; the VpnService TUN fd
   is adapted by `tun.OpenFD`. It requires `client_ip` (Android must add the
   tunnel address/routes before `establish()`); the address travels in the
@@ -226,8 +228,10 @@ Deliberately not true, and worth knowing before a change:
   no Keystore storage (YAML stays in app-private storage unless
   `private_key_encrypted` is used, and the editor displays the YAML), no
   dashboard/quick/desync/kill-switch integration, no iOS client, and it has
-  only been verified on an x86_64 emulator in Docker, not on physical phones
-  or with release signing.
+  only been verified on an x86_64 emulator in Docker (including QR image
+  decode matching the YAML exactly), not on physical phones or with release
+  signing; the camera QR preview path has only been compiled, not exercised
+  on a real camera.
 - The metrics endpoint has no authentication. The config loader refuses any
   address that is not a loopback IP.
 - The control socket is created with mode 0666.

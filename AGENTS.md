@@ -75,6 +75,14 @@ container). The fuzz targets CI runs are `FuzzSealOpen` in
   local test server, `/dev/net/tun` + `--privileged`. On WSL with a <1500 MTU
   tunnel, clamp TCP MSS (see `clients/android/README.md`) if package downloads
   stall.
+- **The Android UI/scanner uses ZXing Core only.** `clients/android/app/libs/core-3.5.3.jar`
+  (Apache-2.0) is committed so the APK builds offline with javac+d8; do not add
+  AndroidX or Gradle. `ScanActivity` uses the platform `Camera` API and decodes
+  preview frames with ZXing; «Файл / QR» also decodes QR PNG/JPEG via
+  `RGBLuminanceSource` (verified on the emulator to round-trip a config QR
+  byte-for-byte). The camera preview path is compiled but needs a real device
+  to exercise. The UI palette matches the desktop dashboard (`#070a0e`,
+  `#f2ecdd`, `#e2674c`, `#a9bb95`).
 - **golang.org/x/mobile is a tool-only dependency.** `go.mod` carries a
   `tool (...)` block for `gobind`/`gomobile` and a `golang.org/x/mobile`
   require; this is what lets `gomobile bind` run from the module in Go 1.26.

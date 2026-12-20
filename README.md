@@ -181,7 +181,9 @@ same session layer and the same three carriers.
   and then execs the system OpenSSH client.
 - **Ships an experimental Android client.** `clients/android` reuses the
   same Go session layer through gomobile bind inside a `VpnService` app
-  (YAML editor, connect/disconnect, live status and logs). The app
+  styled in the desktop dashboard's night/paper/ember/sage palette: YAML
+  editor, camera QR scanner and QR-image/YAML file import (ZXing Core),
+  connect/disconnect, live status/logs and a foreground notification. The app
   excludes itself from the VPN so the Go dialer reaches the server, requires
   `client_ip` because Android configures TUN routes before the handshake, and
   is IPv4-only for now (see `clients/android/README.md`).

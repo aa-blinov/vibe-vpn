@@ -16,6 +16,7 @@ export PATH="/usr/local/go/bin:/go/bin:$ANDROID_HOME/cmdline-tools/latest/bin:$A
 APP="$ROOT/clients/android/app"
 OUT="$ROOT/clients/android/build"
 ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
+ZXING_JAR="$APP/libs/core-3.5.3.jar"
 BUILD_TOOLS="$ANDROID_HOME/build-tools/35.0.0"
 D8="$BUILD_TOOLS/d8"
 AAPT2="$BUILD_TOOLS/aapt2"
@@ -49,15 +50,15 @@ echo "== javac =="
 find "$APP/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac -encoding UTF-8 -source 8 -target 8 -Xlint:-options \
     -bootclasspath "$ANDROID_JAR" \
-    -classpath "$OUT/aar/classes.jar" \
+    -classpath "$OUT/aar/classes.jar:$ZXING_JAR" \
     -d "$OUT/classes" \
     @"$OUT/sources.txt"
 
-# 4. Dex app classes + generated gomobile classes together.
+# 4. Dex app classes + generated gomobile classes + ZXing together.
 echo "== d8 =="
 find "$OUT/classes" -name '*.class' > "$OUT/classes.txt"
 "$D8" --release --min-api 26 --lib "$ANDROID_JAR" --output "$OUT/dex" \
-    @"$OUT/classes.txt" "$OUT/aar/classes.jar"
+    @"$OUT/classes.txt" "$OUT/aar/classes.jar" "$ZXING_JAR"
 
 # 5. Package dex + native libraries into the APK.
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
