@@ -192,8 +192,11 @@ Confirmed by the code:
   APK and runs a headless x86_64 Android 11 emulator in Docker with KVM and a
   real in-container UDP server, verifying the handshake, server session
   counters, `ping 10.77.0.1` through the VpnService and a graceful stop. The
-  v0.3.2 APK links 16 KB-aligned native libraries and packages them
-  uncompressed with `zipalign -P 16` for Android 15/16 16 KB-page devices.
+  v0.3.2+ APKs link 16 KB-aligned native libraries and package them
+  uncompressed with `zipalign -P 16` for Android 15/16 16 KB-page devices. The
+  v0.3.4 APK has been installed, updated, QR-profiled and connected on a
+  physical Honor Magic 8 Pro (Android 16) in addition to all Docker emulator
+  tests.
 - A Docker recipe for the server and the client.
 
 Deliberately not true, and worth knowing before a change:
@@ -233,11 +236,12 @@ Deliberately not true, and worth knowing before a change:
   `VpnService.protect()` per-socket hook (it uses `addDisallowedApplication`),
   no Keystore storage (YAML stays in app-private storage unless
   `private_key_encrypted` is used, and the editor displays the YAML), no
-  dashboard/quick/desync/kill-switch integration, no iOS client, and it has
-  only been verified on an x86_64 emulator in Docker (including QR image
-  decode matching the YAML exactly), not on physical phones or with release
-  signing; the camera preview and runtime-permission dialog paths have only
-  been compiled and exercised on an emulator, not on a real camera.
+  dashboard/quick/desync/kill-switch integration, no iOS client, and the
+  automated checks run on an x86_64 emulator in Docker (including QR image
+  decode matching the YAML exactly). The v0.3.4 APK has also been installed,
+  updated, QR-profiled and connected on a physical Honor Magic 8 Pro
+  (Android 16), but wider device coverage and release/Play signing remain
+  future work.
 - The metrics endpoint has no authentication. The config loader refuses any
   address that is not a loopback IP.
 - The control socket is created with mode 0666.

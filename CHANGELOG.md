@@ -30,7 +30,9 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
   `files/client.yaml`. Fresh installs start with no fake template profile.
   Verified in the Docker emulator: main tunnel test, single-profile QR decode,
   and a two-QR profile switch test (two profiles persisted, active index
-  switches, re-scanning the first selects it without duplicating).
+  switches, re-scanning the first selects it without duplicating). Also
+  operator-confirmed on a physical Honor Magic 8 Pro (Android 16): v0.3.4
+  installs over v0.3.2, QR profile import works, and the VPN connects.
 - Android app v0.3.3: handle Android 15/16 edge-to-edge system bar insets
   in MainActivity and ScanActivity (content no longer overlaps the status or
   navigation bars); request camera permission on the main screen before

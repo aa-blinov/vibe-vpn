@@ -116,8 +116,9 @@ container). The fuzz targets CI runs are `FuzzSealOpen` in
   AndroidX or Gradle. `ScanActivity` uses the platform `Camera` API and decodes
   preview frames with ZXing; «Файл / QR» also decodes QR PNG/JPEG via
   `RGBLuminanceSource` (verified on the emulator to round-trip a config QR
-  byte-for-byte). The camera preview path is compiled but needs a real device
-  to exercise. The UI palette matches the desktop dashboard (`#070a0e`,
+  byte-for-byte). The camera preview / permission / QR flow has also been
+  exercised on a physical Honor Magic 8 Pro (Android 16) with v0.3.4;
+  emulator tests remain the automated regression. The UI palette matches the desktop dashboard (`#070a0e`,
   `#f2ecdd`, `#e2674c`, `#a9bb95`).
 - **golang.org/x/mobile is a tool-only dependency.** `go.mod` carries a
   `tool (...)` block for `gobind`/`gomobile` and a `golang.org/x/mobile`

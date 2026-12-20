@@ -1,16 +1,17 @@
 # Android client
 
 Experimental Android MVP: a `VpnService` shell around the same Go session
-layer and transports as the desktop client. It is built and tested entirely
-inside Docker, including a headless x86_64 emulator with KVM. A debug-signed
-APK is attached to GitHub releases from v0.3.0 onwards
-(`vibe-vpn-v0.3.2-android-debug.apk` is the current one, built with 16 KB
-page-aligned native libraries for Android 15/16 devices such as Honor Magic
-8 Pro).
-Install it via sideload after allowing unknown sources, then scan the config
-QR with the in-app «Сканировать QR» button (or paste the YAML / pick a YAML or
-QR image with «Файл / QR») and press «Подключить». The UI uses the
-speech-diary night/paper/ember/sage palette of the desktop dashboard.
+layer and transports as the desktop client. It is built and tested inside
+Docker, including a headless x86_64 emulator with KVM, and the v0.3.4 APK has
+also been installed, updated and connected on a physical Honor Magic 8 Pro
+(Android 16, 16 KB pages) with QR profile import. A debug-signed APK is
+attached to GitHub releases (`vibe-vpn-v0.3.4-android-debug.apk` is the
+current one, built with 16 KB page-aligned native libraries for Android 15/16
+devices). Install it via sideload after allowing unknown sources, then scan
+the config QR with «Сканировать QR» (or pick a YAML/QR file via «Файл») and
+press «Подключить». Profiles for several servers are stored and switchable via
+«Профили». The UI uses the speech-diary night/paper/ember/sage palette of the
+desktop dashboard.
 
 ## Layout
 

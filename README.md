@@ -191,7 +191,9 @@ same session layer and the same three carriers.
   headless x86_64 emulator inside Docker against a real server in the same
   container, checking the handshake, the server's session list, ping through
   the tunnel and a graceful stop. APKs from v0.3.2 use 16 KB-page-aligned
-  native libraries for Android 15/16 devices such as Honor Magic 8 Pro.
+  native libraries for Android 15/16 devices; v0.3.4 was additionally
+  installed, updated and connected with QR profile import on a physical Honor
+  Magic 8 Pro (Android 16).
 
 ## How it works
 
