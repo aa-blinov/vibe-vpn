@@ -44,6 +44,7 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 | `internal/routing/` | `ip`, `sysctl` and `nft` calls for addresses, routes, forwarding and NAT. |
 | `internal/desync/` | Zapret DPI desync: nfqws/nfqws2 + nftables on Linux, winws/winws2 + WinDivert on Windows. |
 | `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/`, `internal/webui/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket, the embedded loopback dashboard server. |
+| `internal/history/` | JSONL status-snapshot recorder/reader (`<config>.history.jsonl`, 5 s interval, 24 h retention) used by daemons and the dashboard chart. |
 | `test/integration/` | The netns test and the soak test. Both are skipped unless `VPN_INTEGRATION` or `VPN_SOAK` is set. |
 | `docs/` | The protocol specification, the threat model, the deployment guide, the audit status. |
 | `configs/` | The example configurations, with every key commented. |
@@ -61,7 +62,14 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   webui view structs, the JS form, `apply*Config`, and the round-trip test.
   Connect in the dashboard reuses `spawnClientDaemon` and needs the same
   privileges as the client (root/Administrator); it polls ctl until ready and
-  reports the log tail on failure.
+  reports the log tail on failure. Dashboard history lives in
+  `<config>.history.jsonl` (managed by `internal/history`, gitignored): the
+  daemons run a `history.Recorder` from the same status closure as ctl, and
+  the dashboard controller appends a fallback sample when the file is stale
+  (>6 s) so older daemons still accumulate history while the page is open.
+  `GET /api/history?minutes=` returns at most 360 downsampled cumulative
+  samples; the frontend derives rates and treats backwards cumulative deltas
+  as daemon restarts (zero, not negative).
 
 - **An explicit transport selector selects exactly that carrier.** In
   `cmd/vpn/client.go`, `transportPlan` returns only the selected carrier

@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/aa-blinov/vibe-vpn/internal/history"
 )
 
 type fakeController struct {
@@ -24,6 +26,8 @@ type fakeController struct {
 	connectCalls  int
 	disconnects   int
 	lastLines     int
+	history       HistoryResult
+	lastMinutes   int
 }
 
 func (f *fakeController) Role() string       { return f.role }
@@ -34,6 +38,12 @@ func (f *fakeController) Status(context.Context) StatusResult {
 func (f *fakeController) Logs(_ context.Context, lines int) LogsResult {
 	f.lastLines = lines
 	return f.logs
+}
+func (f *fakeController) History(_ context.Context, minutes int) HistoryResult {
+	f.lastMinutes = minutes
+	h := f.history
+	h.RangeMinutes = minutes
+	return h
 }
 func (f *fakeController) Config(context.Context) (any, error) { return f.config, nil }
 func (f *fakeController) SaveConfig(_ context.Context, body []byte) (any, error) {
@@ -145,6 +155,7 @@ func TestDashboardAPIRequiresToken(t *testing.T) {
 		{http.MethodPost, "/api/connect", ""},
 		{http.MethodPost, "/api/disconnect", ""},
 		{http.MethodGet, "/api/logs", ""},
+		{http.MethodGet, "/api/history", ""},
 	}
 	for _, tc := range cases {
 		for _, tok := range []string{"", "wrong-token", "test-tokeX"} {
@@ -329,6 +340,29 @@ func TestDashboardConnectDisconnectAndLogs(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&logs)
 	if logs.Path != "client.sock.log" || len(logs.Lines) != 2 {
 		t.Fatalf("logs payload = %+v", logs)
+	}
+	ctrl.history = HistoryResult{
+		Path:      "client.sock.history.jsonl",
+		Available: true,
+		Samples:   []history.Sample{{Time: 1700000000, TxBytes: 10, RxBytes: 20}},
+	}
+	resp = get(t, base+"/api/history?minutes=99999", "test-token")
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("history = %d", resp.StatusCode)
+	}
+	if ctrl.lastMinutes != 10080 {
+		t.Fatalf("clamped minutes = %d, want 10080", ctrl.lastMinutes)
+	}
+	var hist HistoryResult
+	if err := json.NewDecoder(resp.Body).Decode(&hist); err != nil {
+		t.Fatal(err)
+	}
+	if !hist.Available || len(hist.Samples) != 1 || hist.Samples[0].RxBytes != 20 {
+		t.Fatalf("history payload = %+v", hist)
+	}
+	get(t, base+"/api/history?minutes=0", "test-token")
+	if ctrl.lastMinutes != 1 {
+		t.Fatalf("clamped low minutes = %d, want 1", ctrl.lastMinutes)
 	}
 	get(t, base+"/api/logs?lines=1", "test-token")
 	if ctrl.lastLines != 10 {

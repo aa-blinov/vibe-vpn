@@ -132,6 +132,16 @@ Saving configuration validates the result with the normal config validator;
 private keys stay in the file and are not shown in the browser. Remote access
 is not supported: tunnel to it with ssh port-forwarding if needed.
 
+History: the client and server daemons append a compact status snapshot every
+5 seconds to `<config>.history.jsonl` next to the configuration file (mode
+0600, compacted hourly, 24 hour retention). The dashboard reads it through
+`GET /api/history?minutes=...` and offers 15 min / 1 h / 6 h / 24 h ranges, so
+the throughput chart survives reloads and dashboard restarts. If the daemon
+is an older binary without the recorder, the dashboard appends its own
+snapshot while open (as long as the file has no sample newer than 6 seconds).
+The history file contains traffic counters and timestamps only, no keys or
+payloads; add `*.history.jsonl` to your backups/ignore policy accordingly.
+
 ## 5. What still needs a human on a real network
 
 The configuration and unit/integration tests here prove the mechanics (server

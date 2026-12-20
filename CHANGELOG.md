@@ -38,6 +38,14 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 - Native desktop clients: WPF for Windows (`clients/windows`) and GTK4
   for Linux (`clients/linux`), both driving the same CLI verbs and ctl
   socket. CI builds the GTK client and smoke-runs it under Xvfb.
+- Dashboard history: client and server daemons record a 5 s status snapshot
+  to `<config>.history.jsonl` (0600, 24 h retention, hourly atomic
+  compaction), including while the dashboard is closed. The dashboard exposes
+  `GET /api/history?minutes=` and 15 min / 1 h / 6 h / 24 h range chips on the
+  throughput chart; the controller also appends a fallback sample for older
+  daemon binaries. Reloads/restarts keep the history (counter resets are
+  treated as zero-rate restarts, never negative spikes). Covered by
+  `internal/history`, `/api/history` handler and controller tests.
 - Local web dashboard (`vibe-vpn dashboard -config ... [-listen
   127.0.0.1:8787]`): embedded single-page UI with live throughput chart,
   RTT/counters cards, connection details, log tail, client Connect/Disconnect

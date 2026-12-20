@@ -159,7 +159,10 @@ Confirmed by the code:
   per-process API token, embedded HTML/CSS/JS (no external assets), live
   status and log tail, client Connect/Disconnect over the existing quick/ctl
   path, and an editable view of client or server profiles that validates
-  through `config.Save` and preserves private keys.
+  through `config.Save` and preserves private keys. The daemon records 5 s
+  status snapshots to `<config>.history.jsonl` (mode 0600, 24 h retention)
+  and the chart exposes 15 min / 1 h / 6 h / 24 h history that survives page
+  reloads and restarts.
 - Releases for linux/amd64, linux/arm64 and windows/amd64, as tarballs,
   `.deb`, `.rpm` and a zip, plus an installer that verifies the SHA-256.
 - A Docker recipe for the server and the client.

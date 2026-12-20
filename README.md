@@ -134,6 +134,10 @@ same session layer and the same three carriers.
   throughput, RTT, counters, logs, Connect/Disconnect and a validated profile
   editor for client and server configs. The JSON API requires a per-process
   token embedded in the page, and private keys never leave the config file.
+  The client/server daemon also records a snapshot every 5 s to
+  `<config>.history.jsonl` (0600, 24 h retention), so the throughput chart has
+  selectable 15 min / 1 h / 6 h / 24 h history across page reloads and
+  dashboard restarts even when the dashboard was closed.
 - **Runs as a service.** `vibe-vpn quick up|down|status` manages the client
   as a background daemon, systemd units ship for both roles, and
   `vibe-vpn status` reads a running daemon through a control socket.

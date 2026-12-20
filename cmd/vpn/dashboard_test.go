@@ -15,6 +15,7 @@ import (
 
 	"github.com/aa-blinov/vibe-vpn/internal/config"
 	"github.com/aa-blinov/vibe-vpn/internal/ctl"
+	"github.com/aa-blinov/vibe-vpn/internal/history"
 	"github.com/aa-blinov/vibe-vpn/internal/webui"
 )
 
@@ -407,6 +408,52 @@ func TestDashboardControllerStatusAndLogs(t *testing.T) {
 	srvs := srvCtrl.Logs(ctx, 10)
 	if !srvs.Available || !strings.Contains(srvs.Lines[0], "journalctl") {
 		t.Fatalf("server logs = %+v", srvs)
+	}
+}
+
+func TestDashboardControllerHistory(t *testing.T) {
+	dir, err := os.MkdirTemp("", "vpdh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "c.sock")
+	ctlSrv, err := ctl.Serve(sock, func() string {
+		return "role=client tx_pkts=1 tx_bytes=100 rx_pkts=2 rx_bytes=200 dropped=0 handshakes=1"
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctlSrv.Close() })
+	cfgPath := filepath.Join(dir, "client.yaml")
+	if err := os.WriteFile(cfgPath, []byte(testClientYAML(sock)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := history.PathForConfig(cfgPath)
+	old := time.Now().Add(-30 * time.Minute).Unix()
+	for i := 0; i < 3; i++ {
+		if _, err := history.AppendIfStale(path, history.Sample{Time: old + int64(i*5), TxBytes: float64(i * 100), RxBytes: float64(i * 200)}, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctrl, err := newDashboardController(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	res := ctrl.History(ctx, 60)
+	if !res.Available || res.Path != path || res.RangeMinutes != 60 || len(res.Samples) != 4 {
+		t.Fatalf("history result after fallback snapshot: %+v", res)
+	}
+	if last := res.Samples[len(res.Samples)-1]; last.TxBytes != 100 || last.RxBytes != 200 {
+		t.Fatalf("fallback sample = %+v", last)
+	}
+	if st := ctrl.Status(ctx); !st.Connected {
+		t.Fatalf("status not connected: %+v", st)
+	}
+	res = ctrl.History(ctx, 60)
+	if len(res.Samples) != 4 {
+		t.Fatalf("history changed unexpectedly: %+v", res.Samples)
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/aa-blinov/vibe-vpn/internal/ctl"
 	"github.com/aa-blinov/vibe-vpn/internal/dnsproxy"
 	"github.com/aa-blinov/vibe-vpn/internal/framing"
+	"github.com/aa-blinov/vibe-vpn/internal/history"
 	"github.com/aa-blinov/vibe-vpn/internal/metrics"
 	"github.com/aa-blinov/vibe-vpn/internal/pcap"
 	"github.com/aa-blinov/vibe-vpn/internal/routing"
@@ -170,20 +172,29 @@ func runServer(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	// Status snapshot used by the control socket and the history recorder.
+	serverStatus := func() string {
+		st := mgr.Stats()
+		txp, txb, rxp, rxb := mgr.Traffic()
+		return fmt.Sprintf("sessions=%d pending=%d handshakes=%d dropped=%d tx=%d/%d rx=%d/%d",
+			st.Sessions.Load(), mgr.Pending(), st.Handshakes.Load(), st.Dropped.Load(), txp, txb, rxp, rxb)
+	}
+
 	// Optional control socket for `vibe-vpn status`.
 	var ctlSrv *ctl.Server
 	if sc.Ctl != "" {
-		ctlSrv, err = ctl.Serve(sc.Ctl, func() string {
-			st := mgr.Stats()
-			txp, txb, rxp, rxb := mgr.Traffic()
-			return fmt.Sprintf("sessions=%d pending=%d handshakes=%d dropped=%d tx=%d/%d rx=%d/%d",
-				st.Sessions.Load(), mgr.Pending(), st.Handshakes.Load(), st.Dropped.Load(), txp, txb, rxp, rxb)
-		}, stop)
+		ctlSrv, err = ctl.Serve(sc.Ctl, serverStatus, stop)
 		if err != nil {
 			return err
 		}
 		defer ctlSrv.Close()
 		logger.Printf("control socket on %s", sc.Ctl)
+	}
+	// Persist status snapshots for the dashboard history even when the
+	// dashboard is closed.
+	if absCfg, err := filepath.Abs(*cfgPath); err == nil {
+		rec := history.NewRecorder(history.PathForConfig(absCfg), "server", serverStatus, logger.Printf)
+		go rec.Run(ctx)
 	}
 
 	// Optional Prometheus metrics endpoint on a loopback address.

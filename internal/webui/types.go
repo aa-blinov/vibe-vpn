@@ -6,6 +6,8 @@ package webui
 import (
 	"context"
 	"time"
+
+	"github.com/aa-blinov/vibe-vpn/internal/history"
 )
 
 // Controller is the bridge between the HTTP handlers and the running
@@ -16,6 +18,7 @@ type Controller interface {
 	ConfigPath() string
 	Status(ctx context.Context) StatusResult
 	Logs(ctx context.Context, lines int) LogsResult
+	History(ctx context.Context, minutes int) HistoryResult
 	Config(ctx context.Context) (any, error)
 	SaveConfig(ctx context.Context, body []byte) (any, error)
 	Connect(ctx context.Context) error
@@ -66,6 +69,16 @@ type LogsResult struct {
 	Path      string   `json:"path"`
 	Available bool     `json:"available"`
 	Lines     []string `json:"lines"`
+}
+
+// HistoryResult is the answer to GET /api/history.
+type HistoryResult struct {
+	Path            string           `json:"path"`
+	Available       bool             `json:"available"`
+	RangeMinutes    int              `json:"range_minutes"`
+	IntervalSeconds int              `json:"interval_seconds"`
+	Samples         []history.Sample `json:"samples"`
+	Error           string           `json:"error,omitempty"`
 }
 
 // ShapingView is the editable wire-shaping section shared by both roles.

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/aa-blinov/vibe-vpn/internal/ctl"
 	"github.com/aa-blinov/vibe-vpn/internal/desync"
 	"github.com/aa-blinov/vibe-vpn/internal/framing"
+	"github.com/aa-blinov/vibe-vpn/internal/history"
 	"github.com/aa-blinov/vibe-vpn/internal/metrics"
 	"github.com/aa-blinov/vibe-vpn/internal/pcap"
 	"github.com/aa-blinov/vibe-vpn/internal/routing"
@@ -194,16 +196,21 @@ func runClientCtx(parentCtx context.Context, args []string) error {
 	defer stop()
 
 	// Optional control socket for `vibe-vpn status`.
+	clientStatus := func() string { return client.Stats().Dump("client") }
 	var ctlSrv *ctl.Server
 	if cc.Ctl != "" {
-		ctlSrv, err = ctl.Serve(cc.Ctl, func() string {
-			return client.Stats().Dump("client")
-		}, stop)
+		ctlSrv, err = ctl.Serve(cc.Ctl, clientStatus, stop)
 		if err != nil {
 			return err
 		}
 		defer ctlSrv.Close()
 		logger.Printf("control socket on %s", cc.Ctl)
+	}
+	// Persist status snapshots for the dashboard history even when the
+	// dashboard is closed.
+	if absCfg, err := filepath.Abs(*cfgPath); err == nil {
+		rec := history.NewRecorder(history.PathForConfig(absCfg), "client", clientStatus, logger.Printf)
+		go rec.Run(ctx)
 	}
 
 	// Optional Prometheus metrics endpoint on a loopback address.

@@ -4,7 +4,8 @@
   const tokenMeta = document.querySelector('meta[name="vibe-token"]');
   const TOKEN = tokenMeta ? tokenMeta.content : "";
   const $ = (sel, root = document) => root.querySelector(sel);
-  const MAX_SAMPLES = 60;
+  const RANGE_LABELS = { 15: "15 минут", 60: "последний час", 360: "последние 6 часов", 1440: "последние 24 часа" };
+  const shortRange = (minutes) => (minutes === 15 ? "15 мин" : minutes === 60 ? "1 ч" : minutes === 360 ? "6 ч" : minutes === 1440 ? "24 ч" : `${minutes} мин`);
 
   const state = {
     role: null,
@@ -14,7 +15,11 @@
     tab: "overview",
     rates: { rx: 0, tx: 0 },
     prev: { rx: null, tx: null, t: null },
-    samples: { rx: [], tx: [] },
+    rangeMinutes: 60,
+    chartPoints: [],
+    history: { samples: [], available: false, path: "", interval: 5, loaded: false },
+    lastHistoryFetch: 0,
+    live: null,
     logs: { path: "", available: false, lines: [] },
     busy: null,
     dirty: false,
@@ -439,12 +444,71 @@
     const down = role === "server" ? rawTx : rawRx;
     const up = role === "server" ? rawRx : rawTx;
     state.rates = { rx: down, tx: up, rawRx, rawTx };
-
-    state.samples.rx.push(rawRx);
-    state.samples.tx.push(rawTx);
-    if (state.samples.rx.length > MAX_SAMPLES) state.samples.rx.shift();
-    if (state.samples.tx.length > MAX_SAMPLES) state.samples.tx.shift();
+    state.live = { t: Date.now() / 1000, rx: rawRx, tx: rawTx, connected };
     drawChart();
+  }
+
+  async function loadHistory(force = false) {
+    const now = Date.now();
+    if (!force && now - state.lastHistoryFetch < 4500) return;
+    state.lastHistoryFetch = now;
+    try {
+      const res = await api(`/api/history?minutes=${state.rangeMinutes}`);
+      const samples = Array.isArray(res.samples) ? res.samples : [];
+      const points = [];
+      let prev = null;
+      for (const s of samples) {
+        const t = Number(s.t) || 0;
+        if (t <= 0) continue;
+        if (prev && t > prev.t) {
+          const dt = t - prev.t;
+          let rx = (Number(s.rx_bytes) - Number(prev.rx_bytes)) / dt;
+          let tx = (Number(s.tx_bytes) - Number(prev.tx_bytes)) / dt;
+          if (!Number.isFinite(rx) || rx < 0) rx = 0;
+          if (!Number.isFinite(tx) || tx < 0) tx = 0;
+          points.push({ t, rx, tx });
+        }
+        prev = s;
+      }
+      if (samples.length === 1) {
+        const t0 = Number(samples[0].t) || Math.floor(Date.now() / 1000);
+        points.push({ t: t0, rx: 0, tx: 0 });
+      }
+      state.chartPoints = points;
+      state.history = {
+        samples,
+        available: Boolean(res.available),
+        path: res.path || "",
+        interval: Number(res.interval_seconds) || 5,
+        loaded: true,
+      };
+      updateHistoryNote();
+      drawChart();
+    } catch (err) {
+      state.history = { samples: [], available: false, path: "", interval: 5, loaded: true, error: err.message };
+      updateHistoryNote();
+      drawChart();
+    }
+  }
+
+  function updateHistoryNote() {
+    const node = $("#historyNote");
+    if (!node) return;
+    const h = state.history || {};
+    if (h.error) {
+      node.textContent = `История недоступна: ${h.error}`;
+      return;
+    }
+    const samples = h.samples || [];
+    if (!samples.length) {
+      node.textContent = h.available
+        ? `История пока пуста · файл: ${h.path || "—"}`
+        : `История начнёт записываться после первого отсчёта · файл: ${h.path || "—"}`;
+      return;
+    }
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    node.textContent = `История: ${samples.length} точек · ${fmtTime(first.t * 1000)} → ${fmtTime(last.t * 1000)} · файл: ${h.path || "—"}`;
   }
 
   function niceCeil(value) {
@@ -477,10 +541,25 @@
     const pad = { l: 8, r: 66, t: 14, b: 24 };
     const plotW = Math.max(W - pad.l - pad.r, 1);
     const plotH = Math.max(H - pad.t - pad.b, 1);
-    const rx = state.samples.rx;
-    const tx = state.samples.tx;
-    const peak = Math.max(1, ...rx, ...tx);
+    const rangeSec = Math.max(Number(state.rangeMinutes) || 60, 1) * 60;
+    const nowSec = Date.now() / 1000;
+    const points = state.chartPoints.slice();
+    if (state.live && state.live.connected) {
+      const live = state.live;
+      if (!points.length || live.t > points[points.length - 1].t + 0.5) {
+        points.push({ t: live.t, rx: live.rx, tx: live.tx });
+      } else if (points.length) {
+        points[points.length - 1] = { t: points[points.length - 1].t, rx: live.rx, tx: live.tx };
+      }
+    }
+    const tEnd = Math.max(nowSec, points.length ? points[points.length - 1].t : nowSec);
+    const tStart = tEnd - rangeSec;
+    const visible = points.filter((p) => p.t >= tStart && p.t <= tEnd + 1);
+    const peak = visible.length ? Math.max(1, ...visible.map((p) => Math.max(p.rx, p.tx))) : 1;
     const maxY = niceCeil(peak);
+
+    const rangeNode = $("#chartRangeLabel");
+    if (rangeNode) rangeNode.textContent = `за ${RANGE_LABELS[state.rangeMinutes] || shortRange(state.rangeMinutes)}`;
 
     // horizontal grid + labels
     ctx.font = '10px "Golos Text", ui-sans-serif, system-ui, sans-serif';
@@ -500,10 +579,10 @@
       }
     }
 
-    // vertical guide lines every 15 slots
+    // vertical guide lines at quarter intervals
     ctx.strokeStyle = "rgba(35,45,54,0.28)";
-    for (let i = 0; i <= MAX_SAMPLES; i += 15) {
-      const x = pad.l + (plotW * i) / MAX_SAMPLES;
+    for (let i = 1; i < 4; i += 1) {
+      const x = pad.l + (plotW * i) / 4;
       ctx.beginPath();
       ctx.moveTo(x + 0.5, pad.t);
       ctx.lineTo(x + 0.5, pad.t + plotH);
@@ -512,38 +591,34 @@
 
     const peakNode = $("#chartPeak");
     if (peakNode) {
-      const hasData = rx.length > 0 || tx.length > 0;
-      peakNode.textContent = hasData ? `пик ${fmtRate(Math.max(...rx, ...tx))}` : "пик —";
+      peakNode.textContent = visible.length ? `пик ${fmtRate(Math.max(...visible.map((p) => Math.max(p.rx, p.tx))))}` : "пик —";
     }
 
-    if (!rx.length && !tx.length) {
+    if (!visible.length) {
       ctx.fillStyle = "#857f71";
       ctx.textAlign = "center";
       ctx.font = '12px "Golos Text", ui-sans-serif, system-ui, sans-serif';
-      ctx.fillText("Ждём первые отсчёты…", W / 2, pad.t + plotH / 2);
+      ctx.fillText("Пока нет данных за выбранный период…", W / 2, pad.t + plotH / 2);
       return;
     }
 
-    const xFor = (index) => {
-      const slot = MAX_SAMPLES - rx.length + index;
-      return pad.l + (plotW * (slot + 0.5)) / MAX_SAMPLES;
-    };
+    const xFor = (t) => pad.l + ((t - tStart) / rangeSec) * plotW;
     const yFor = (value) => pad.t + plotH - (Math.min(value, maxY) / maxY) * plotH;
 
-    function strokeSeries(values, lineColor, fillTop) {
-      if (!values.length) return;
-      const points = values.map((v, i) => ({ x: xFor(i), y: yFor(v) }));
+    function strokeSeries(key, lineColor, fillTop) {
+      if (!visible.length) return;
+      const pts = visible.map((p) => ({ x: xFor(p.t), y: yFor(p[key]) }));
       const bottom = pad.t + plotH;
       const fillPath = new Path2D();
-      fillPath.moveTo(points[0].x, bottom);
-      fillPath.lineTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i += 1) {
-        const prev = points[i - 1];
-        const cur = points[i];
+      fillPath.moveTo(pts[0].x, bottom);
+      fillPath.lineTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i += 1) {
+        const prev = pts[i - 1];
+        const cur = pts[i];
         const midX = (prev.x + cur.x) / 2;
         fillPath.bezierCurveTo(midX, prev.y, midX, cur.y, cur.x, cur.y);
       }
-      fillPath.lineTo(points[points.length - 1].x, bottom);
+      fillPath.lineTo(pts[pts.length - 1].x, bottom);
       fillPath.closePath();
       const gradient = ctx.createLinearGradient(0, pad.t, 0, bottom);
       gradient.addColorStop(0, fillTop);
@@ -552,10 +627,10 @@
       ctx.fill(fillPath);
 
       const line = new Path2D();
-      line.moveTo(points[0].x, points[0].y);
-      for (let i = 1; i < points.length; i += 1) {
-        const prev = points[i - 1];
-        const cur = points[i];
+      line.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i += 1) {
+        const prev = pts[i - 1];
+        const cur = pts[i];
         const midX = (prev.x + cur.x) / 2;
         line.bezierCurveTo(midX, prev.y, midX, cur.y, cur.x, cur.y);
       }
@@ -565,7 +640,7 @@
       ctx.lineCap = "round";
       ctx.stroke(line);
 
-      const last = points[points.length - 1];
+      const last = pts[pts.length - 1];
       ctx.beginPath();
       ctx.arc(last.x, last.y, 2.6, 0, Math.PI * 2);
       ctx.fillStyle = lineColor;
@@ -575,17 +650,17 @@
       ctx.stroke();
     }
 
-    strokeSeries(tx, "#a9bb95", "rgba(169,187,149,0.13)");
-    strokeSeries(rx, "#e2674c", "rgba(226,103,76,0.15)");
+    strokeSeries("tx", "#a9bb95", "rgba(169,187,149,0.13)");
+    strokeSeries("rx", "#e2674c", "rgba(226,103,76,0.15)");
 
     // time axis labels
     ctx.fillStyle = "#857f71";
     ctx.font = '10px "Golos Text", ui-sans-serif, system-ui, sans-serif';
     ctx.textBaseline = "alphabetic";
     ctx.textAlign = "left";
-    ctx.fillText("−60 с", pad.l, H - 6);
+    ctx.fillText(`−${shortRange(state.rangeMinutes)}`, pad.l, H - 6);
     ctx.textAlign = "center";
-    ctx.fillText("−30 с", W / 2, H - 6);
+    ctx.fillText(`−${shortRange(Math.max(Math.round(state.rangeMinutes / 2), 1))}`, W / 2, H - 6);
     ctx.textAlign = "right";
     ctx.fillText("сейчас", W - pad.r, H - 6);
   }
@@ -1133,6 +1208,7 @@
       state.busy = null;
       await pollStatus(true);
       loadLogs(true);
+      loadHistory(true);
     }
   }
 
@@ -1170,6 +1246,7 @@
     }
     if (!once) {
       if (Date.now() - state.lastLogFetch > 1700) loadLogs();
+      if (Date.now() - state.lastHistoryFetch > 4500) loadHistory();
     }
   }
 
@@ -1222,6 +1299,14 @@
 
     const refreshLogs = $("#refreshLogsBtn");
     if (refreshLogs) refreshLogs.addEventListener("click", () => loadLogs(true));
+    document.querySelectorAll(".range-chip").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const minutes = Number(btn.dataset.range) || 60;
+        state.rangeMinutes = minutes;
+        document.querySelectorAll(".range-chip").forEach((b) => b.classList.toggle("active", b === btn));
+        loadHistory(true);
+      });
+    });
     const follow = $("#followTail");
     if (follow) {
       follow.addEventListener("change", () => {
@@ -1251,6 +1336,7 @@
     drawChart();
     loadConfig(false).then(() => pollStatus());
     loadLogs(true);
+    loadHistory(true);
   }
 
   if (document.readyState === "loading") {

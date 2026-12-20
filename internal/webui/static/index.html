@@ -94,20 +94,29 @@
         <div class="panel-head">
           <div>
             <h2>Скорость</h2>
-            <p class="muted">Байт в секунду через туннель</p>
+            <p class="muted">Байт в секунду через туннель · история сохраняется на диск</p>
           </div>
-          <div class="legend" aria-hidden="true">
-            <span><i class="legend-dot rx"></i>приём</span>
-            <span><i class="legend-dot tx"></i>отдача</span>
+          <div class="chart-controls">
+            <div class="range-chips" role="group" aria-label="Период графика">
+              <button class="range-chip" type="button" data-range="15">15 мин</button>
+              <button class="range-chip active" type="button" data-range="60">1 ч</button>
+              <button class="range-chip" type="button" data-range="360">6 ч</button>
+              <button class="range-chip" type="button" data-range="1440">24 ч</button>
+            </div>
+            <div class="legend" aria-hidden="true">
+              <span><i class="legend-dot rx"></i>приём</span>
+              <span><i class="legend-dot tx"></i>отдача</span>
+            </div>
           </div>
         </div>
         <div class="chart-wrap">
           <canvas id="rateChart" aria-label="График скорости"></canvas>
         </div>
         <div class="chart-foot">
-          <span>последние 60 секунд</span>
+          <span id="chartRangeLabel">за последний час</span>
           <span id="chartPeak">пик —</span>
         </div>
+        <p id="historyNote" class="history-note">История загружается…</p>
       </article>
 
       <aside class="panel details-card">

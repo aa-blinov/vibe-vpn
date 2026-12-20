@@ -6,5 +6,6 @@ clients/windows/obj/
 clients/linux/vibe-vpn-ui
 *.pcap
 *.test
+*.history.jsonl
 server.yaml
 client.yaml

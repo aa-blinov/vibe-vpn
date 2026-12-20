@@ -19,6 +19,7 @@ import (
 
 	"github.com/aa-blinov/vibe-vpn/internal/config"
 	"github.com/aa-blinov/vibe-vpn/internal/ctl"
+	"github.com/aa-blinov/vibe-vpn/internal/history"
 	"github.com/aa-blinov/vibe-vpn/internal/webui"
 )
 
@@ -62,6 +63,8 @@ type dashboardController struct {
 	cfgPath string
 	role    string
 	mu      sync.Mutex // serializes config writes and connect/disconnect
+	histMu  sync.Mutex
+	nextHis time.Time
 }
 
 func newDashboardController(cfgPath string) (*dashboardController, error) {
@@ -139,6 +142,54 @@ func (d *dashboardController) Status(ctx context.Context) webui.StatusResult {
 	res.Raw = strings.TrimSpace(raw)
 	res.Fields = parseStatusFields(raw)
 	res.Metrics = normalizeMetrics(res.Fields, d.role)
+	d.recordHistory(raw)
+	return res
+}
+
+// recordHistory appends a snapshot when the daemon's own recorder is not
+// writing (older binaries or roles without a daemon recorder). The daemon
+// writes every 5 s; a 6 s gap lets the dashboard act as a fallback without
+// duplicating its samples.
+func (d *dashboardController) recordHistory(raw string) {
+	now := time.Now()
+	d.histMu.Lock()
+	if now.Before(d.nextHis) {
+		d.histMu.Unlock()
+		return
+	}
+	d.nextHis = now.Add(4 * time.Second)
+	d.histMu.Unlock()
+	s := history.ParseStatus(raw, d.role)
+	_, _ = history.AppendIfStale(history.PathForConfig(d.cfgPath), s, 6*time.Second)
+}
+
+// History returns downsampled snapshots for the requested window. If the
+// history file has no sample from the last 6 seconds it first takes a fresh
+// status snapshot (helpful on first open, or with an older daemon that does
+// not run its own recorder).
+func (d *dashboardController) History(ctx context.Context, minutes int) webui.HistoryResult {
+	if minutes < 1 {
+		minutes = 1
+	}
+	if minutes > 24*60*7 {
+		minutes = 24 * 60 * 7
+	}
+	path := history.PathForConfig(d.cfgPath)
+	if last, ok := history.LastTimestamp(path); !ok || time.Now().Unix()-last >= 6 {
+		_ = d.Status(ctx)
+	}
+	since := time.Now().Add(-time.Duration(minutes) * time.Minute)
+	samples, avail, err := history.Read(path, since, history.DefaultMaxPoints)
+	res := webui.HistoryResult{
+		Path:            path,
+		Available:       avail,
+		RangeMinutes:    minutes,
+		IntervalSeconds: int(history.DefaultInterval / time.Second),
+		Samples:         samples,
+	}
+	if err != nil {
+		res.Error = err.Error()
+	}
 	return res
 }
 
