@@ -6,11 +6,13 @@ vibe-vpn precisely enough that a reviewer can check the implementation
 states the security properties the protocol claims, the invariants it relies
 on, and the points that deserve scrutiny.
 
-Version: 0.5 (as implemented; assign frame v2 adds IPv6 addressing, v1
-IPv4-only assignments are still accepted by clients; adds capability
+Version: 0.6 (as implemented; assign frame v2 adds IPv6 addressing, v1
+IPv4-only assignments are still accepted by clients; capability
 negotiation, batched data frames, confirmed rekey with overlapping key
-epochs, authenticated transport migration and the stateless cookie gate for
-the first UDP datagram). Review status: pending external review.
+epochs, authenticated transport migration, the stateless cookie gate for the
+first UDP datagram, and the optional 4-byte preferred-IPv4 hint in the
+encrypted handshake3 payload used by the Android client). Review status:
+pending external review.
 
 ## 1. Notation and scope
 

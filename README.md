@@ -241,18 +241,28 @@ what tells the receiver how much of the tail is padding.
 | --- | --- | --- | --- |
 | handshake1 | `0x01` | client to server | raw Noise XK message 1, carries the session tag |
 | handshake2 | `0x02` | server to client | raw Noise XK message 2 |
-| handshake3 | `0x03` | client to server | raw Noise XK message 3, carries the client static key |
+| handshake3 | `0x03` | client to server | raw Noise XK message 3, carries the client static key and an optional 4-byte preferred IPv4 address |
 | data | `0x04` | both | an IPv4 or IPv6 packet |
 | keepalive | `0x05` | both | an 8-byte timestamp the server echoes back |
 | close | `0x06` | both | an authenticated close |
 | rekey1..3 | `0x07`..`0x09` | both | a fresh Noise handshake inside an AEAD frame |
 | assign | `0x0A` | server to client | IPv4 prefix/address/gateway, then IPv6 prefix/address/gateway (v2; v1 IPv4-only still accepted) |
 | decoy | `0x0B` | both | cover traffic, authenticated and discarded |
+| cookie | `0x0C` | server to client | raw 48-byte challenge (32-byte cookie + filler) |
+| rekey-ack | `0x0D` | server to client | AEAD frame sealed with the new epoch |
+| capabilities | `0x0E` | both | AEAD frame, `[flags:1]` (batching bit 0, migration bit 1) |
+| data-batch | `0x0F` | both | AEAD frame, repeated `[len:2][IP packet]`, non-empty, ≤64 entries, total payload ≤ MTU |
+| migrate | `0x10` | client to server | AEAD frame, empty payload, first frame on a new carrier |
+| migrate-ack | `0x11` | server to client | AEAD frame, empty payload, sent on the new carrier |
 
 The three handshake messages are raw Noise messages with no framing at all;
 everything after them is an AEAD frame. The client pins the server's static
 public key, the server may keep an allowlist of client keys, and the server
-assigns the tunnel address in the first encrypted frame.
+assigns the tunnel address in the first encrypted frame. The optional 4-byte
+preferred IPv4 payload in handshake3 is a hint from newer clients (the Android
+client uses it because VpnService needs `client_ip` before `establish()`);
+older clients send an empty payload and older servers ignore it, while the
+server falls back to the pool when the hint is invalid or taken.
 
 | Path | What it holds |
 | --- | --- |

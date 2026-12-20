@@ -20,7 +20,7 @@ make install       # binary, systemd units and example configs under PREFIX
 make build-windows # dist/vibe-vpn.exe, a Windows binary built on Linux
 ```
 
-Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
+Go 1.26 is the floor in `go.mod` (`go 1.26.0`); CI and the Docker images use 1.26.12.
 `make integration` and `make soak` need root, `iproute2`, `nftables` and
 `/dev/net/tun`. The Android client builds and runs an emulator test inside
 Docker: `bash clients/android/run-docker-test.sh` (see
@@ -330,8 +330,10 @@ container). The fuzz targets CI runs are `FuzzSealOpen` in
   the line below it is noise; a comment that says why the length is 52
   bytes is the reason the next person does not break it.
 - **The dependency list is short on purpose.** `flynn/noise`, `utls`,
-  `x/crypto`, `x/sys`, `x/term`, `yaml.v3`, and `wintun` for Windows.
-  Anything else needs a reason written down next to it.
+  `x/crypto`, `x/sys`, `x/term`, `yaml.v3`, and `wintun` for Windows;
+  `golang.org/x/mobile` is a tool-only `go.mod` entry for `gomobile bind`,
+  and the Android app bundles ZXing Core 3.5.3 (`clients/android/app/libs/`)
+  for QR decoding. Anything else needs a reason written down next to it.
 - **Dual-stack.** IPv4 and IPv6 packets are tunnelled; the server verifies
   the source address against the assigned address in both families. IPv6 is
   only assigned when the server has a `subnet6` (assign frame v2; v1

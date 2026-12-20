@@ -2,6 +2,11 @@
 
 What has been checked automatically and what still needs a human reviewer.
 
+Status as of v0.3.4 (`179b95f` + docs `41e1c71`). The automated list below is
+what CI runs on every push; the Android emulator and physical Honor checks
+were run on the development machine and are repeatable with
+`clients/android/run-docker-test.sh` (emulator) plus manual sideload.
+
 ## Automated checks (run on every push)
 
 | Check | Tool | Status |
@@ -10,12 +15,15 @@ What has been checked automatically and what still needs a human reviewer.
 | Static analysis | `go vet`, `staticcheck` | 0 findings |
 | Security scan | `gosec` | 0 findings (intentional items annotated `#nosec`) |
 | Vulnerability scan | `govulncheck` | 0 vulnerabilities affecting code |
-| Data races | `go test -race` | clean, all packages |
+| Data races | `go test -race` | clean, all packages including `clients/android/mobile` |
+| Android bridge test | `go test ./clients/android/mobile` (Linux) | real UDP session over a `SOCK_SEQPACKET` TUN fd, preferred-IP assignment and Stop pass |
 | Fuzzing | `go test -fuzz` (framing, replay, IPv4 parse) | no crashes; run on every push (30s) and before every release (60s) |
 | End-to-end | integration test with real TUN devices in a network namespace | passes |
 | Performance gates | `make perf`: AEAD latency, loopback pipeline throughput, stateless cookie flood | pass with loose regression thresholds (see Performance) |
 | Lossy-network gate | `make perf-netem`: real TUN + netns with `tc netem` 15 ms ± 3 ms and 1% loss each way | ICMP loss/latency and TCP throughput thresholds checked in CI |
 | Wintun stress | `tests/wintun-stress.ps1` on a real Windows Wintun adapter | ICMP, HTTPS download/upload and 4-flow concurrent burst pass thresholds |
+| Android APK build + emulator | `clients/android/build-apk.sh` + `test-in-docker.sh` (Docker, KVM, x86_64 Android 11) | APK built without Gradle; install, VpnService handshake, server `sessions=1`, `ping 10.77.0.1` 0% loss, graceful stop `sessions=0` pass |
+| Android QR/profile checks | Docker emulator | QR PNG decodes byte-for-byte to the YAML profile; two-QR import keeps two profiles and switches active without duplication |
 | Dependencies | Dependabot (go modules + GitHub Actions) | enabled; updates reviewed before merge |
 
 ## Manual verification performed
@@ -30,6 +38,14 @@ What has been checked automatically and what still needs a human reviewer.
   cleanly.
 - Metrics endpoint (server traffic counters, client RTT histogram), SIGHUP
   peer-list reload.
+- Android v0.3.4 on a physical Honor Magic 8 Pro (Android 16, 16 KB pages):
+  debug APK installs over v0.3.2 with the same signing certificate, QR profile
+  import and VPN connection work on the live VPS (`10.77.0.10`), and the new
+  UI/launcher icon renders correctly.
+- Android edge-to-edge insets, camera permission flow, preview aspect ratio,
+  QR scanner/file import, multiple server profiles and 16 KB ELF/APK alignment
+  were checked on the Docker emulator and the physical Honor phone; app-side
+  QR image decode is also part of the repeatable emulator checks above.
 
 ## Performance (current, linux/amd64)
 
@@ -81,9 +97,18 @@ What has been checked automatically and what still needs a human reviewer.
 ## What remains
 
 - **External human review** of the protocol specification
-  (`docs/protocol.md`) and the implementation. Automated tooling does not
-  replace a reviewer who can reason about the threat model.
-- Long-running soak/reliability testing against real-world networks.
+  (`docs/protocol.md`, v0.6) and the implementation. Automated tooling does
+  not replace a reviewer who can reason about the threat model.
+- **Android coverage:** the APK is a debug-signed IPv4-only MVP verified on
+  the Docker emulator and one physical Honor Magic 8 Pro (Android 16); a
+  wider device/OEM matrix, release keystore/Play signing, Keystore-backed key
+  storage, IPv6 routing and per-socket `VpnService.protect()` remain open.
+- **Hybrid post-quantum handshake:** key agreement is X25519 only; a hybrid
+  X25519+ML-KEM handshake is not implemented (standard Noise XK does not
+  compose hybrid KEMs natively; it is a future wire-version change).
+- **Long-running real-world soak/reliability testing:** CI runs a 30-second
+  ping-flood soak on a netns tunnel; days-long tests across mobile/NAT paths
+  still need a dedicated host.
 - **On-network verification** that each transport survives the actual TSPU in
   front of a real deployment. The integration suite proves the mechanics
   (multi-transport server, client failover, `quick` lifecycle) but not that a

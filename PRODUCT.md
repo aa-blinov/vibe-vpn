@@ -283,16 +283,21 @@ that ran from the checks that did not.
 
 ## Evidence on Hand
 
-- `docs/protocol.md` is the wire specification, version 0.1, marked as
-  pending external review. It defines the frame layout, the message table,
-  four invariants and the claims the protocol makes and refuses to make.
+- `docs/protocol.md` is the wire specification, version 0.6, marked as
+  pending external review. It defines the frame layout, the message table
+  (including assign v2, capabilities, data-batch, rekey-ack, migrate and the
+  optional preferred-IPv4 handshake3 payload), the invariants and the claims
+  the protocol makes and refuses to make.
 - `docs/THREAT_MODEL.md` is version 0.1, pre-review. It names the assets,
   five adversaries, the trust assumptions and the points that are out of
   scope, and it carries a verification map from each claim to the test that
   covers it.
 - `docs/audit.md` records the checks and the numbers: `gofmt`, `go vet`,
-  `staticcheck`, `gosec`, `govulncheck`, the race-enabled tests, three fuzz
-  targets and the netns integration test.
+  `staticcheck`, `gosec`, `govulncheck`, the race-enabled tests (including the
+  Android mobile-bridge socketpair test), three fuzz targets, the netns
+  integration test, the perf/netem gates, the Wintun stress test and the
+  Android Docker/KVM emulator test (APK install, handshake, server session,
+  ping through VpnService, graceful stop, QR decode, two-profile switch).
 - The measured performance in `docs/audit.md`: an AEAD seal and open of a
   1200-byte payload at about 4.7 µs per frame with 2 allocations, and a
   sustained pipeline over loopback UDP at 8 to 9 µs per packet, 110 to 125
@@ -303,15 +308,23 @@ that ran from the checks that did not.
   same port, the nfqws desync with a negative control, encrypted key
   storage, the metrics endpoint and the `SIGHUP` reload.
 - The implementation: `internal/framing`, `internal/session`,
-  `internal/crypto`, `internal/protocol` and the three carriers under
-  `internal/transport`.
+  `internal/crypto`, `internal/protocol`, the three carriers under
+  `internal/transport`, the shared `internal/clientdial`, the CLI/server
+  dashboard, and the Android bridge/app under `clients/android` (gomobile
+  bind + VpnService, ZXing QR import, multiple profiles; 16 KB-page ELF
+  alignment).
 - The unit tests, the fuzz targets and `test/integration/`, including a soak
   test that runs a ping flood against a live tunnel.
+- The v0.3.4 Android APK was additionally installed over v0.3.2, used to
+  import a QR profile and connected on a physical Honor Magic 8 Pro
+  (Android 16, 16 KB pages).
 
 Absent, and not to be invented: no download counts, no number of users, no
 testimonials, no comparison with other VPN projects, no external review,
 and no verification against a real TSPU in front of a real deployment. The
-repository has no images and no landing page.
+repository ships a paper-style project page (`index.html`, `vibe-vpn.pdf`,
+SVG figures under `assets/`) and GitHub releases, but no telemetry or user
+metrics.
 
 ## Product Principles
 
@@ -334,13 +347,13 @@ repository has no images and no landing page.
 
 ## Accessibility & Inclusion
 
-The product has no interface to design. Its whole surface is a command line
-and a line of log output, so there is nothing to make high-contrast,
-large-type or screen-reader friendly.
+The product ships a CLI, an embedded web dashboard, native desktop clients
+(Windows WPF, Linux GTK4) and an Android VpnService app, so its surface is no
+longer only a terminal.
 
 What the code does:
 
-- Every command is a verb with named flags. The two exceptions take a
+- Every CLI command is a verb with named flags. The two exceptions take a
   positional argument: `setup server|client` and `quick up|down|status`.
 - Validation errors name the field and the value, for example
   `client: mtu 100 out of range [576, 65535]`, so a wrong setting is
@@ -348,12 +361,15 @@ What the code does:
 - A passphrase is read from `VIBE_VPN_PASSPHRASE` or from a terminal prompt
   without echo. The environment variable is the path for anyone who cannot
   use a silent prompt.
+- The web dashboard uses semantic buttons/labels, a visible `:focus-visible`
+  outline and a strict CSP; the Android app uses Russian labels, vector icons
+  with text labels, large touch targets, one primary Connect/Disconnect
+  action, and friendly validation errors.
 - The statistics line is one line of `key=value` pairs, which reads poorly
   when it is read aloud.
 
-Not decided: no accessibility standard has been set for the log format or
-for the interactive script, and the repository says nothing about the users
-it is written for, so there is no way to tell whether the terminal surface
-is a barrier for the people who would run it. The honest answer is that the
-question is open, and that it should be answered before the product claims
-a user base beyond its author.
+Not decided: no formal accessibility standard (for example WCAG) has been
+set or audited for the web dashboard, desktop clients or Android app, and
+screen-reader behaviour on the Android app has not been tested. The terminal
+surface still carries the raw statistics/log format. The honest answer is
+that the question remains open before claiming a user base beyond its author.

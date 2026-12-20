@@ -183,7 +183,27 @@ ssh -L 8788:127.0.0.1:8787 ubuntu@your-server
 # then open http://127.0.0.1:8788/
 ```
 
-## 5. What still needs a human on a real network
+## 5. Android client
+
+The experimental Android `VpnService` client lives in `clients/android` and is
+released as a debug-signed APK (`vibe-vpn-v0.3.4-android-debug.apk` on the
+v0.3.4 GitHub release, Android 8+, 16 KB-page-aligned). Install it by
+sideload, allow unknown sources, and import a client profile by scanning a QR
+code (`Сканировать QR`) or choosing a `.yaml`/QR image (`Файл`). Profiles for
+multiple servers are stored in the app (`Профили`), the active one is copied
+to app-private `files/client.yaml`, and the connection button requests the
+system VPN permission.
+
+The client YAML must contain `client_ip` (for example `10.77.0.10`); the
+client sends it as a preferred IPv4 hint in the encrypted handshake3 payload
+and the server honors it when the address is free. The app is IPv4-only on
+Android, sets DNS to 1.1.1.1/8.8.8.8 and excludes itself from the VPN with
+`addDisallowedApplication`; see `clients/android/README.md` for the Docker/KVM
+emulator test and limitations. The server needs no special Android setting
+beyond accepting the client's public key (non-empty `peers` or the documented
+pairing-first empty allowlist) and having UDP or TLS reachable.
+
+## 6. What still needs a human on a real network
 
 The configuration and unit/integration tests here prove the mechanics (server
 serves multiple transports; client fails over). They do **not** prove that a
