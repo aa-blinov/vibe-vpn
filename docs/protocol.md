@@ -259,9 +259,13 @@ is not retried on every failure.
 
 - The client sends `keepalive` frames containing an 8-byte monotonic cookie;
   the server echoes it verbatim. The client derives RTT from the echoed cookie.
-- A session with no authenticated traffic for `session_timeout` is closed; the
-  client reconnects and requests its previous address, which the server hands
-  to the new session for the same static key.
+- A session with no authenticated traffic for `session_timeout` is closed on
+  the server. On the client, a connected path with no authenticated frames
+  for `dead_after = min(session_timeout, max(500 ms, 3 × keepalive))` is
+  treated as dead: the client tries transport migration (waits at most 3 s)
+  and then falls back to a full reconnect. A reconnecting client requests its
+  previous address, which the server hands to the new session for the same
+  static key.
 - `decoy` frames are authenticated and discarded; they keep the flow alive and
   obscure timing without affecting protocol state.
 

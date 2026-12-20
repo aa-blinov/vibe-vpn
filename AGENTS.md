@@ -191,6 +191,13 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 - **The control socket is world readable and writable.** `ctl.Serve` chmods
   it to 0666 so any local user can read the status or ask the daemon to
   stop. That is deliberate; it exposes counters and nothing else.
+- **Client liveness is three keepalives, not `session_timeout`.** In
+  `internal/session/client.go` the keepalive tick calls `deadAfter()` (3 ×
+  keepalive, minimum 500 ms, capped by `session_timeout`) before trying
+  `tryMigrate`/`reconnect`; using `session_timeout` alone left the Windows
+  tunnel route blackholed for 5 minutes after a server restart. Migration
+  wait is capped at 3 s. `TestDeadPeerTriggersFastReconnect` pins the fast
+  dead-peer path.
 - **The Windows tunnel route is recreated on a ticker and cleaned on exit.**
   On Windows `tunnelRouteMaintenance` deletes/adds the tunnel default route
   every 20 s because Windows marks next-hop routes over Wintun Dead; do not

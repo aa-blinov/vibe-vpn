@@ -38,6 +38,12 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 - Native desktop clients: WPF for Windows (`clients/windows`) and GTK4
   for Linux (`clients/linux`), both driving the same CLI verbs and ctl
   socket. CI builds the GTK client and smoke-runs it under Xvfb.
+- Client liveness: a connected client that receives no authenticated frame
+  for three keepalive intervals (minimum 500 ms, capped by `session_timeout`)
+  treats the path as dead, attempts transport migration and falls back to a
+  full reconnect; the migration wait is capped at 3 s. This prevents a server
+  restart or blackholed carrier from leaving the tunnel default route silent
+  for `session_timeout` (300 s). Covered by `TestDeadPeerTriggersFastReconnect`.
 - Server dashboard clients table: the server daemon answers the ctl
   `sessions` command with JSON from `Manager.Sessions()` (authenticated live
   sessions only: sid, IPv4/IPv6 tunnel addresses, client public key and

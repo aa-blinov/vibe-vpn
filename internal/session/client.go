@@ -257,7 +257,7 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 			}
 
 		case <-keepalive.C:
-			if time.Since(c.lastRecv) > c.cfg.SessionTimeout {
+			if time.Since(c.lastRecv) > c.deadAfter() {
 				if !c.tryMigrate(ctx) {
 					c.reconnect(ctx, tun, onAssign)
 				}
@@ -283,6 +283,23 @@ func (c *Client) Run(ctx context.Context, tun TUN, onAssign func(Assignment)) er
 			}
 		}
 	}
+}
+
+// deadAfter is how long the client waits without any authenticated frame
+// before treating the peer/path as dead. It is three keepalive intervals
+// (minimum 500 ms for fast tests), never longer than session_timeout. This is
+// deliberately much shorter than the idle session lifetime so a server
+// restart or blackholed path triggers migration/reconnect in seconds instead
+// of leaving the tunnel route silently blackholed for minutes.
+func (c *Client) deadAfter() time.Duration {
+	d := 3 * c.cfg.Keepalive
+	if d < 500*time.Millisecond {
+		d = 500 * time.Millisecond
+	}
+	if c.cfg.SessionTimeout > 0 && d > c.cfg.SessionTimeout {
+		d = c.cfg.SessionTimeout
+	}
+	return d
 }
 
 // drainRecv handles one received frame and reports whether the run loop should
@@ -935,8 +952,8 @@ func (c *Client) tryMigrate(ctx context.Context) bool {
 		ackCh <- recvResult{data: b, err: err}
 	}()
 	timeout := c.cfg.HandshakeTimeout
-	if timeout <= 0 {
-		timeout = 5 * time.Second
+	if timeout <= 0 || timeout > 3*time.Second {
+		timeout = 3 * time.Second
 	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()

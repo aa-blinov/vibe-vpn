@@ -99,9 +99,13 @@ same session layer and the same three carriers.
   until the server confirms the new epoch; the previous epoch remains
   accepted for a 15 s grace period so frames reordered across the switch
   still authenticate, then both sides use the new keys and sequence space.
-- **Recovers on its own.** A session with no traffic for `session_timeout`
-  seconds is closed, the client reconnects, and a client that comes back
-  with the same static key gets its previous address back.
+- **Recovers on its own.** A tunnel with no authenticated frames for three
+  keepalive intervals (minimum 500 ms, never longer than `session_timeout`)
+  is treated as a dead path: the client tries transport migration and then a
+  full reconnect instead of blackholing the route for minutes after a server
+  restart. A session with no traffic for `session_timeout` seconds is closed
+  on the server, and a client that comes back with the same static key gets
+  its previous address back.
 - **Shapes the traffic.** Padding policies (`none`, `pad`, `bucket`,
   `random`, `web`), a random delay before each send, encrypted cover
   frames when the sender is idle, and optional token-bucket pacing

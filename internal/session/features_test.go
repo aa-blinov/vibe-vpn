@@ -3,6 +3,7 @@ package session
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log"
 	"net"
 	"net/netip"
@@ -312,6 +313,68 @@ func TestPendingHandshakesBoundedAndSeparateFromSessions(t *testing.T) {
 	// A fresh transport is accepted again after the slots were reclaimed.
 	if !mgr.HandleTransport(t3) {
 		t.Fatal("pending slot was not reclaimed")
+	}
+}
+
+// ---------------------------------------------------------------- liveness
+
+type dropSwitchTransport struct {
+	transport.Transport
+	drop *atomic.Bool
+}
+
+func (t *dropSwitchTransport) Send(b []byte) error {
+	if t.drop.Load() {
+		return nil // silently discard like a dead server/path
+	}
+	return t.Transport.Send(b)
+}
+
+func TestDeadPeerTriggersFastReconnect(t *testing.T) {
+	serverKP := testKeypair(t)
+	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
+	var drop atomic.Bool
+	cfg := ClientConfig{
+		MTU:              1280,
+		Keepalive:        100 * time.Millisecond,
+		SessionTimeout:   30 * time.Second,
+		HandshakeTimeout: 500 * time.Millisecond,
+		Keypair:          testKeypair(t),
+		ServerPublic:     serverKP.Public,
+		Dial: func() (transport.Transport, error) {
+			if drop.Load() {
+				return nil, errors.New("peer down")
+			}
+			tr, err := udp.Dial(srv.addr)
+			if err != nil {
+				return nil, err
+			}
+			return &dropSwitchTransport{Transport: tr, drop: &drop}, nil
+		},
+		Log: discardLogger(),
+	}
+	client := NewClient(cfg)
+	ctun := newFakeTUN()
+	assigned := make(chan net.IP, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go client.Run(ctx, ctun, func(a Assignment) {
+		select {
+		case assigned <- a.IP:
+		default:
+		}
+	})
+	waitAssigned(t, assigned)
+
+	// Black-hole the path without closing the transport. The client must
+	// notice in a few keepalive intervals (not session_timeout=30 s).
+	drop.Store(true)
+	start := time.Now()
+	waitFor(t, "dead peer to trigger reconnect", func() bool {
+		return client.Stats().Reconnects.Load() >= 1
+	})
+	if elapsed := time.Since(start); elapsed > 4*time.Second {
+		t.Fatalf("dead peer detection took %v", elapsed)
 	}
 }
 
