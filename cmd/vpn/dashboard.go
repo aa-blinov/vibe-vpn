@@ -193,6 +193,37 @@ func (d *dashboardController) History(ctx context.Context, minutes int) webui.Hi
 	return res
 }
 
+// Sessions returns the authenticated clients of a server profile over the
+// daemon's ctl "sessions" command. Client profiles have no remote clients.
+func (d *dashboardController) Sessions(_ context.Context) webui.SessionsResult {
+	if d.role != "server" {
+		return webui.SessionsResult{Sessions: []webui.ClientSession{}}
+	}
+	cfg, err := config.Load(d.cfgPath)
+	if err != nil {
+		return webui.SessionsResult{Sessions: []webui.ClientSession{}, Error: err.Error()}
+	}
+	sock := ctlPath(cfg, d.role)
+	if sock == "" {
+		return webui.SessionsResult{Sessions: []webui.ClientSession{}, Error: "no control socket configured (set ctl: in the config)"}
+	}
+	raw, err := ctl.Request(sock, "sessions")
+	if err != nil {
+		return webui.SessionsResult{Sessions: []webui.ClientSession{}, Error: "cannot reach daemon: " + err.Error()}
+	}
+	var out []webui.ClientSession
+	if err := json.Unmarshal([]byte(strings.TrimSpace(raw)), &out); err != nil {
+		return webui.SessionsResult{
+			Sessions: []webui.ClientSession{},
+			Error:    "the running server does not expose session details; restart it with the current binary",
+		}
+	}
+	if out == nil {
+		out = []webui.ClientSession{}
+	}
+	return webui.SessionsResult{Available: true, Sessions: out}
+}
+
 // parseStatusFields turns "key=value key2=value2" into a map. Tokens without
 // '=' (such as a role prefix) are skipped.
 func parseStatusFields(raw string) map[string]string {

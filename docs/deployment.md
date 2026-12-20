@@ -142,6 +142,28 @@ snapshot while open (as long as the file has no sample newer than 6 seconds).
 The history file contains traffic counters and timestamps only, no keys or
 payloads; add `*.history.jsonl` to your backups/ignore policy accordingly.
 
+Server dashboard: run it on the server with its config (root is needed because
+the config and ctl socket are root-owned):
+
+```bash
+sudo vibe-vpn dashboard --config /etc/vibe-vpn/server.yaml --listen 127.0.0.1:8787
+```
+
+The server view shows aggregate counters, the same history chart and a
+**connected clients** table fed by the daemon's ctl `sessions` command (tunnel
+IPv4/IPv6, client key fingerprint, remote socket address, connection age and
+last activity, traffic and packet counters, drops). The profile editor edits
+the server YAML remotely; listener/subnet changes apply after a server
+restart, while a changed `peers` allowlist can be reloaded with SIGHUP. The
+dashboard deliberately listens on loopback only and its token is embedded in
+the served page, so do not expose it directly to the internet. For remote
+access, tunnel the port over SSH and open the local end in your browser:
+
+```bash
+ssh -L 8788:127.0.0.1:8787 ubuntu@your-server
+# then open http://127.0.0.1:8788/
+```
+
 ## 5. What still needs a human on a real network
 
 The configuration and unit/integration tests here prove the mechanics (server

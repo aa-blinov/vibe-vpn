@@ -28,6 +28,7 @@ type fakeController struct {
 	lastLines     int
 	history       HistoryResult
 	lastMinutes   int
+	sessions      SessionsResult
 }
 
 func (f *fakeController) Role() string       { return f.role }
@@ -45,7 +46,8 @@ func (f *fakeController) History(_ context.Context, minutes int) HistoryResult {
 	h.RangeMinutes = minutes
 	return h
 }
-func (f *fakeController) Config(context.Context) (any, error) { return f.config, nil }
+func (f *fakeController) Sessions(context.Context) SessionsResult { return f.sessions }
+func (f *fakeController) Config(context.Context) (any, error)     { return f.config, nil }
 func (f *fakeController) SaveConfig(_ context.Context, body []byte) (any, error) {
 	f.savedBody = append([]byte(nil), body...)
 	if f.saveErr != nil {
@@ -156,6 +158,7 @@ func TestDashboardAPIRequiresToken(t *testing.T) {
 		{http.MethodPost, "/api/disconnect", ""},
 		{http.MethodGet, "/api/logs", ""},
 		{http.MethodGet, "/api/history", ""},
+		{http.MethodGet, "/api/sessions", ""},
 	}
 	for _, tc := range cases {
 		for _, tok := range []string{"", "wrong-token", "test-tokeX"} {
@@ -367,6 +370,22 @@ func TestDashboardConnectDisconnectAndLogs(t *testing.T) {
 	get(t, base+"/api/logs?lines=1", "test-token")
 	if ctrl.lastLines != 10 {
 		t.Fatalf("clamped low lines = %d, want 10", ctrl.lastLines)
+	}
+
+	ctrl.sessions = SessionsResult{
+		Available: true,
+		Sessions:  []ClientSession{{SID: 7, IP: "10.77.0.2", KeyFingerprint: "abcdef012345", TxBytes: 123}},
+	}
+	sessResp := get(t, base+"/api/sessions", "test-token")
+	if sessResp.StatusCode != http.StatusOK {
+		t.Fatalf("sessions = %d", sessResp.StatusCode)
+	}
+	var sess SessionsResult
+	if err := json.NewDecoder(sessResp.Body).Decode(&sess); err != nil {
+		t.Fatal(err)
+	}
+	if !sess.Available || len(sess.Sessions) != 1 || sess.Sessions[0].IP != "10.77.0.2" {
+		t.Fatalf("sessions payload = %+v", sess)
 	}
 }
 

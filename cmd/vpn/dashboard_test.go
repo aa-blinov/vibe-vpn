@@ -457,6 +457,56 @@ func TestDashboardControllerHistory(t *testing.T) {
 	}
 }
 
+func TestDashboardControllerServerSessions(t *testing.T) {
+	dir, err := os.MkdirTemp("", "vpds")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "s.sock")
+	ctlSrv, err := ctl.ServeCommands(sock,
+		func() string { return "sessions=1 pending=0 handshakes=1 dropped=0 tx=0/0 rx=0/0" },
+		nil,
+		func(req string) (string, bool) {
+			if req == "sessions" {
+				return `[{"sid":3,"ip":"10.77.0.2","ip6":"fd00:77::2","key_fingerprint":"0123456789ab","remote_addr":"203.0.113.5:51000","connected_at":1700000000,"last_seen":1700000100,"tx_packets":5,"tx_bytes":500,"rx_packets":7,"rx_bytes":700,"dropped":0,"rekeys":1,"migrations":0,"batches_tx":2,"batches_rx":3,"client_key":"cHVibGlj"}]` + "\n", true
+			}
+			return "", false
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ctlSrv.Close() })
+	cfgPath := filepath.Join(dir, "server.yaml")
+	if err := os.WriteFile(cfgPath, []byte(testServerYAML(sock)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctrl, err := newDashboardController(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := ctrl.Sessions(context.Background())
+	if !res.Available || len(res.Sessions) != 1 {
+		t.Fatalf("sessions result: %+v", res)
+	}
+	s := res.Sessions[0]
+	if s.SID != 3 || s.IP != "10.77.0.2" || s.KeyFingerprint != "0123456789ab" || s.TxBytes != 500 || s.RxBytes != 700 {
+		t.Fatalf("unexpected session: %+v", s)
+	}
+	// Client profiles do not expose server sessions.
+	cPath := filepath.Join(dir, "client.yaml")
+	if err := os.WriteFile(cPath, []byte(testClientYAML(sock)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cc, err := newDashboardController(cPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cr := cc.Sessions(context.Background()); cr.Available || len(cr.Sessions) != 0 {
+		t.Fatalf("client sessions result: %+v", cr)
+	}
+}
+
 func TestDashboardControllerAlreadyConnectedAndDisconnect(t *testing.T) {
 	dir, err := os.MkdirTemp("", "vpnd")
 	if err != nil {

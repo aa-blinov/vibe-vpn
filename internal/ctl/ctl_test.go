@@ -45,3 +45,35 @@ func TestServeQuery(t *testing.T) {
 	}
 	s2.Close()
 }
+
+func TestServeCommands(t *testing.T) {
+	sock := filepath.Join(t.TempDir(), "extra.sock")
+	s, err := ServeCommands(sock,
+		func() string { return "status\n" },
+		nil,
+		func(req string) (string, bool) {
+			if req == "sessions" {
+				return `[{"sid":1}]`, true
+			}
+			return "", false
+		})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := Request(sock, "sessions\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(got) != `[{"sid":1}]` {
+		t.Fatalf("sessions reply = %q", got)
+	}
+	// Unknown commands keep the legacy fallback to the status line.
+	got, err = Request(sock, "bogus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(got) != "status" {
+		t.Fatalf("fallback reply = %q", got)
+	}
+}

@@ -192,6 +192,7 @@ func newHandler(ctrl Controller, token string) (http.Handler, error) {
 	mux.HandleFunc("/api/disconnect", api.disconnect)
 	mux.HandleFunc("/api/logs", api.logs)
 	mux.HandleFunc("/api/history", api.history)
+	mux.HandleFunc("/api/sessions", api.sessions)
 	return mux, nil
 }
 
@@ -343,6 +344,17 @@ func (a *apiServer) history(w http.ResponseWriter, r *http.Request) {
 		minutes = 10080
 	}
 	writeJSON(w, http.StatusOK, a.ctrl.History(r.Context(), minutes))
+}
+
+func (a *apiServer) sessions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	if !a.allowed(w, r) {
+		return
+	}
+	writeJSON(w, http.StatusOK, a.ctrl.Sessions(r.Context()))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

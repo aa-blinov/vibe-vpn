@@ -162,7 +162,10 @@ Confirmed by the code:
   through `config.Save` and preserves private keys. The daemon records 5 s
   status snapshots to `<config>.history.jsonl` (mode 0600, 24 h retention)
   and the chart exposes 15 min / 1 h / 6 h / 24 h history that survives page
-  reloads and restarts.
+  reloads and restarts. Server profiles expose a live clients table from the
+  daemon's ctl `sessions` command: tunnel addresses, key fingerprint, remote
+  address, connection age, traffic/packet counters and drops. Remote use is
+  documented as an SSH port-forward to the loopback listener.
 - Releases for linux/amd64, linux/arm64 and windows/amd64, as tarballs,
   `.deb`, `.rpm` and a zip, plus an installer that verifies the SHA-256.
 - A Docker recipe for the server and the client.

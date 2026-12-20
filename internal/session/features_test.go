@@ -315,6 +315,37 @@ func TestPendingHandshakesBoundedAndSeparateFromSessions(t *testing.T) {
 	}
 }
 
+// ---------------------------------------------------------------- session list
+
+func TestManagerSessionsSnapshot(t *testing.T) {
+	serverKP := testKeypair(t)
+	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
+	client, ctun, assigned := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{})
+	clientIP := waitAssigned(t, assigned)
+	waitFor(t, "server session active", func() bool { return srv.mgr.Active() == 1 })
+
+	list := srv.mgr.Sessions()
+	if len(list) != 1 {
+		t.Fatalf("sessions = %d, want 1", len(list))
+	}
+	s := list[0]
+	if s.SID == 0 || s.IP != clientIP.String() || s.ClientKey == "" || len(s.KeyFingerprint) != 12 {
+		t.Fatalf("unexpected session snapshot: %+v", s)
+	}
+	if s.RemoteAddr == "" || s.ConnectedAt == 0 || s.LastSeen == 0 {
+		t.Fatalf("missing metadata: %+v", s)
+	}
+	injectClientPacket(ctun, clientIP, net.ParseIP("8.8.8.8"), []byte("list-me"))
+	if pkt := srv.readTUNPacket(t); len(pkt) == 0 {
+		t.Fatal("packet did not traverse")
+	}
+	waitFor(t, "session counters update", func() bool {
+		l := srv.mgr.Sessions()
+		return len(l) == 1 && l[0].RxPackets > 0 && l[0].RxBytes > 0
+	})
+	_ = client
+}
+
 // ---------------------------------------------------------------- stateless cookie
 
 func TestFirstDatagramCookieGateIsStateless(t *testing.T) {

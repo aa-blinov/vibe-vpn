@@ -19,6 +19,7 @@ type Controller interface {
 	Status(ctx context.Context) StatusResult
 	Logs(ctx context.Context, lines int) LogsResult
 	History(ctx context.Context, minutes int) HistoryResult
+	Sessions(ctx context.Context) SessionsResult
 	Config(ctx context.Context) (any, error)
 	SaveConfig(ctx context.Context, body []byte) (any, error)
 	Connect(ctx context.Context) error
@@ -69,6 +70,34 @@ type LogsResult struct {
 	Path      string   `json:"path"`
 	Available bool     `json:"available"`
 	Lines     []string `json:"lines"`
+}
+
+// ClientSession is one authenticated client connected to a server profile.
+type ClientSession struct {
+	SID            uint32 `json:"sid"`
+	IP             string `json:"ip,omitempty"`
+	IP6            string `json:"ip6,omitempty"`
+	ClientKey      string `json:"client_key,omitempty"`
+	KeyFingerprint string `json:"key_fingerprint,omitempty"`
+	RemoteAddr     string `json:"remote_addr,omitempty"`
+	ConnectedAt    int64  `json:"connected_at"`
+	LastSeen       int64  `json:"last_seen"`
+	TxPackets      uint64 `json:"tx_packets"`
+	TxBytes        uint64 `json:"tx_bytes"`
+	RxPackets      uint64 `json:"rx_packets"`
+	RxBytes        uint64 `json:"rx_bytes"`
+	Dropped        uint64 `json:"dropped"`
+	Rekeys         uint64 `json:"rekeys"`
+	Migrations     uint64 `json:"migrations"`
+	BatchesTx      uint64 `json:"batches_tx"`
+	BatchesRx      uint64 `json:"batches_rx"`
+}
+
+// SessionsResult is the answer to GET /api/sessions on server profiles.
+type SessionsResult struct {
+	Available bool            `json:"available"`
+	Sessions  []ClientSession `json:"sessions"`
+	Error     string          `json:"error,omitempty"`
 }
 
 // HistoryResult is the answer to GET /api/history.

@@ -69,7 +69,12 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
   (>6 s) so older daemons still accumulate history while the page is open.
   `GET /api/history?minutes=` returns at most 360 downsampled cumulative
   samples; the frontend derives rates and treats backwards cumulative deltas
-  as daemon restarts (zero, not negative).
+  as daemon restarts (zero, not negative). Server profiles also expose
+  `GET /api/sessions`: the server daemon answers ctl `sessions` via
+  `ctl.ServeCommands` with `Manager.Sessions()` JSON (authenticated sessions
+  only; packet counters are atomics, `lastRecvUnix` is atomic because the
+  snapshot is read outside the run loop). Client profiles hide that panel;
+  remote access stays an SSH forward to the loopback dashboard.
 
 - **An explicit transport selector selects exactly that carrier.** In
   `cmd/vpn/client.go`, `transportPlan` returns only the selected carrier

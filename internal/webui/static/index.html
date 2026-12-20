@@ -50,7 +50,8 @@
       </div>
       <div id="serverNote" class="server-note" hidden>
         Сервером управляет сервисный менеджер.<br>
-        Здесь — живое состояние и настройка профиля.
+        Клиенты — ниже, профиль — во вкладке «Настройки».<br>
+        Удалённо: <code>ssh -L 8787:127.0.0.1:8787 сервер</code>.
       </div>
     </section>
 
@@ -130,6 +131,34 @@
         <div id="sessionStats" class="stat-tiles"></div>
       </aside>
     </div>
+
+    <article id="serverClientsPanel" class="panel clients-card" hidden>
+      <div class="panel-head">
+        <div>
+          <h2>Клиенты сервера</h2>
+          <p class="muted" id="clientsSummary">Кто подключён к серверу сейчас</p>
+        </div>
+        <button id="refreshClientsBtn" class="btn outline small" type="button">Обновить</button>
+      </div>
+      <div id="clientsTableWrap" class="clients-table-wrap">
+        <table class="clients-table">
+          <thead>
+            <tr>
+              <th>Клиент</th>
+              <th>Адрес в туннеле</th>
+              <th>Откуда</th>
+              <th>Подключён</th>
+              <th>Трафик</th>
+              <th>Пакеты TX/RX</th>
+              <th>Потери</th>
+            </tr>
+          </thead>
+          <tbody id="clientsBody"></tbody>
+        </table>
+      </div>
+      <p id="clientsEmpty" class="clients-empty" hidden>Сейчас к серверу никто не подключён.</p>
+      <p id="clientsError" class="clients-error" hidden></p>
+    </article>
 
     <div class="grid two-col">
       <article class="panel">

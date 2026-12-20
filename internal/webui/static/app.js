@@ -20,6 +20,8 @@
     history: { samples: [], available: false, path: "", interval: 5, loaded: false },
     lastHistoryFetch: 0,
     live: null,
+    clients: { available: false, sessions: [], error: "", loaded: false },
+    lastClientsFetch: 0,
     logs: { path: "", available: false, lines: [] },
     busy: null,
     dirty: false,
@@ -58,6 +60,17 @@
     const d = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(d.getTime())) return "—";
     return d.toLocaleTimeString("ru-RU", { hour12: false });
+  };
+
+  const fmtAge = (seconds) => {
+    let sec = Math.max(0, Math.round(Number(seconds) || 0));
+    if (sec < 60) return `${sec} с`;
+    const min = Math.floor(sec / 60);
+    const hours = Math.floor(min / 60);
+    const days = Math.floor(hours / 24);
+    if (hours < 1) return `${min} мин`;
+    if (days < 1) return `${hours} ч ${min % 60} мин`;
+    return `${days} д ${hours % 24} ч`;
   };
 
   const basename = (path) => {
@@ -267,6 +280,83 @@
       if (status && status.raw) rawNode.textContent = status.raw;
       else if (status && status.error) rawNode.textContent = status.error;
       else rawNode.textContent = "Ответа пока нет.";
+    }
+    renderClients();
+  }
+
+  // ------------------------------------------------------------------ server clients
+
+  async function loadClients(force = false) {
+    if ((state.role || "client") !== "server") {
+      renderClients();
+      return;
+    }
+    const now = Date.now();
+    if (!force && now - state.lastClientsFetch < 3000) return;
+    state.lastClientsFetch = now;
+    try {
+      const data = await api("/api/sessions");
+      state.clients = {
+        available: Boolean(data.available),
+        sessions: Array.isArray(data.sessions) ? data.sessions : [],
+        error: data.error || "",
+        loaded: true,
+      };
+    } catch (err) {
+      state.clients = { available: false, sessions: [], error: err.message, loaded: true };
+    }
+    renderClients();
+  }
+
+  function renderClients() {
+    const panel = $("#serverClientsPanel");
+    if (!panel) return;
+    const isServer = (state.role || "client") === "server";
+    panel.hidden = !isServer;
+    if (!isServer) return;
+    const body = $("#clientsBody");
+    const wrap = $("#clientsTableWrap");
+    const empty = $("#clientsEmpty");
+    const errNode = $("#clientsError");
+    const summary = $("#clientsSummary");
+    if (!body) return;
+    body.replaceChildren();
+    const c = state.clients || { sessions: [], error: "" };
+    const list = c.sessions || [];
+    const hasError = Boolean(c.error);
+    if (summary) {
+      summary.textContent = list.length
+        ? `Подключено клиентов: ${list.length}`
+        : hasError
+          ? "Список клиентов недоступен"
+          : "Клиенты сервера";
+    }
+    wrap.hidden = list.length === 0;
+    empty.hidden = list.length > 0 || hasError;
+    errNode.hidden = !hasError;
+    errNode.textContent = c.error || "";
+    const nowSec = Date.now() / 1000;
+    for (const s of list) {
+      const fp = s.key_fingerprint || (s.client_key ? String(s.client_key).slice(0, 16) : "—");
+      const keyCell = h("td", {}, [
+        h("span", { class: "client-fp", text: fp, title: s.client_key || "" }),
+        h("span", { class: "client-sub", text: `сессия #${s.sid}` }),
+      ]);
+      const addrs = [s.ip, s.ip6].filter(Boolean);
+      const addrCell = h("td", { class: "client-addr", text: addrs.length ? addrs.join(" · ") : "—" });
+      const remoteCell = h("td", { class: "mono", text: s.remote_addr || "—" });
+      const uptime = s.connected_at ? nowSec - Number(s.connected_at) : 0;
+      const connCell = h("td", {}, [
+        h("span", { text: fmtAge(uptime) }),
+        h("span", { class: "client-sub", text: s.last_seen ? `виден ${fmtTime(s.last_seen * 1000)}` : "" }),
+      ]);
+      const trafficCell = h("td", { class: "mono" }, [
+        h("span", { text: `↓ ${fmtBytes(s.tx_bytes)}` }),
+        h("span", { class: "client-sub", text: `↑ ${fmtBytes(s.rx_bytes)}` }),
+      ]);
+      const pktCell = h("td", { class: "mono", text: `${fmtNumber(s.tx_packets)} / ${fmtNumber(s.rx_packets)}` });
+      const dropCell = h("td", { class: "mono", text: fmtNumber(s.dropped) });
+      body.append(h("tr", {}, [keyCell, addrCell, remoteCell, connCell, trafficCell, pktCell, dropCell]));
     }
   }
 
@@ -1248,6 +1338,7 @@
       if (Date.now() - state.lastLogFetch > 1700) loadLogs();
       if (Date.now() - state.lastHistoryFetch > 4500) loadHistory();
     }
+    if ((state.role || "client") === "server") loadClients();
   }
 
   // ------------------------------------------------------------------ wiring
@@ -1299,6 +1390,8 @@
 
     const refreshLogs = $("#refreshLogsBtn");
     if (refreshLogs) refreshLogs.addEventListener("click", () => loadLogs(true));
+    const refreshClients = $("#refreshClientsBtn");
+    if (refreshClients) refreshClients.addEventListener("click", () => loadClients(true));
     document.querySelectorAll(".range-chip").forEach((btn) => {
       btn.addEventListener("click", () => {
         const minutes = Number(btn.dataset.range) || 60;

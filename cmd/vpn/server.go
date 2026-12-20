@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -183,7 +184,18 @@ func runServer(args []string) error {
 	// Optional control socket for `vibe-vpn status`.
 	var ctlSrv *ctl.Server
 	if sc.Ctl != "" {
-		ctlSrv, err = ctl.Serve(sc.Ctl, serverStatus, stop)
+		extra := func(req string) (string, bool) {
+			if req != "sessions" {
+				return "", false
+			}
+			// #nosec G117 -- client_key is the client's public static key, not a secret.
+			b, err := json.Marshal(mgr.Sessions())
+			if err != nil {
+				return "[]\n", true
+			}
+			return string(b) + "\n", true
+		}
+		ctlSrv, err = ctl.ServeCommands(sc.Ctl, serverStatus, stop, extra)
 		if err != nil {
 			return err
 		}

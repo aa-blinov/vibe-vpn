@@ -137,7 +137,12 @@ same session layer and the same three carriers.
   The client/server daemon also records a snapshot every 5 s to
   `<config>.history.jsonl` (0600, 24 h retention), so the throughput chart has
   selectable 15 min / 1 h / 6 h / 24 h history across page reloads and
-  dashboard restarts even when the dashboard was closed.
+  dashboard restarts even when the dashboard was closed. On a server profile
+  the same dashboard lists connected clients (tunnel IP/IPv6, key fingerprint,
+  remote address, uptime, traffic, packets, drops) via the ctl `sessions`
+  command. The dashboard stays loopback-only; for remote administration run it
+  on the server and tunnel it: `ssh -L 8788:127.0.0.1:8787 ubuntu@vps`, then
+  open `http://127.0.0.1:8788/`.
 - **Runs as a service.** `vibe-vpn quick up|down|status` manages the client
   as a background daemon, systemd units ship for both roles, and
   `vibe-vpn status` reads a running daemon through a control socket.

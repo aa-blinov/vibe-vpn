@@ -351,6 +351,7 @@ func (m *Manager) HandleTransport(t transport.Transport) bool {
 		migrateCh:      make(chan migrateReq),
 		readerDone:     make(chan struct{}),
 	}
+	s.lastRecvUnix.Store(s.lastRecv.Unix())
 	m.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -609,6 +610,7 @@ type serverSession struct {
 
 	stats        Stats
 	lastRecv     time.Time
+	lastRecvUnix atomic.Int64
 	lastDataSend time.Time
 	recvCh       chan recvResult
 	replyCh      chan []byte
@@ -796,9 +798,17 @@ func (s *serverSession) handleMigrate(req migrateReq) error {
 	if old != nil {
 		_ = old.Close()
 	}
-	s.lastRecv = time.Now()
+	s.touch()
 	s.stats.Migrations.Add(1)
 	return nil
+}
+
+// touch records authenticated receive activity for timeout handling and the
+// session list.
+func (s *serverSession) touch() {
+	now := time.Now()
+	s.lastRecv = now
+	s.lastRecvUnix.Store(now.Unix())
 }
 
 func (s *serverSession) run() {
@@ -872,7 +882,7 @@ func (s *serverSession) drainRecv(r recvResult) bool {
 	if r.err != nil {
 		return false
 	}
-	s.lastRecv = time.Now()
+	s.touch()
 	if err := s.handle(r.data); err != nil {
 		if errors.Is(err, errFatal) || errors.Is(err, errMigrated) {
 			releaseBuf(s.t, r.data)

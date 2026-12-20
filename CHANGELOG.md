@@ -38,6 +38,15 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 - Native desktop clients: WPF for Windows (`clients/windows`) and GTK4
   for Linux (`clients/linux`), both driving the same CLI verbs and ctl
   socket. CI builds the GTK client and smoke-runs it under Xvfb.
+- Server dashboard clients table: the server daemon answers the ctl
+  `sessions` command with JSON from `Manager.Sessions()` (authenticated live
+  sessions only: sid, IPv4/IPv6 tunnel addresses, client public key and
+  fingerprint, remote socket address, connected/last-seen timestamps, traffic,
+  packet, drop, rekey, migration and batch counters). The dashboard exposes
+  `/api/sessions` and renders a live «Клиенты сервера» table on server
+  profiles; client profiles hide it. Remote server administration remains an
+  SSH port-forward to the loopback-only dashboard; docs show the exact
+  commands.
 - Dashboard history: client and server daemons record a 5 s status snapshot
   to `<config>.history.jsonl` (0600, 24 h retention, hourly atomic
   compaction), including while the dashboard is closed. The dashboard exposes
