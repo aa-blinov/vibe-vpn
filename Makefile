@@ -1,7 +1,7 @@
 GO      ?= go
 BIN     := bin/vibe-vpn
 PKG     := ./cmd/vpn
-VERSION ?= 0.3.2
+VERSION ?= 0.3.3
 PREFIX  ?= /usr/local
 DESTDIR ?=
 

@@ -75,6 +75,19 @@ container). The fuzz targets CI runs are `FuzzSealOpen` in
   local test server, `/dev/net/tun` + `--privileged`. On WSL with a <1500 MTU
   tunnel, clamp TCP MSS (see `clients/android/README.md`) if package downloads
   stall.
+- **Android edge-to-edge and scanner details.** targetSdk 35 gets enforced
+  edge-to-edge on Android 15/16: both activities call
+  `setDecorFitsSystemWindows(false)` after `getWindow().getDecorView()` (so
+  `getInsetsController()` is not null on API 30) and pad content from a
+  `WindowInsets` listener; never drop that padding or the UI goes under the
+  status/nav bars. Camera permission is requested by `MainActivity` before
+  `ScanActivity` opens, and `ScanActivity` keeps an in-app permission panel
+  with a settings button as fallback. `ScanActivity` chooses a 16:9 preview
+  size and sizes its `SurfaceView` to `previewHeight:previewWidth` (camera
+  rotated 90°) centered instead of matching the screen, so the preview is not
+  stretched. `MainActivity` validates YAML with `Mobile.describeConfig` before
+  applying imports or connecting, and the scanner ignores QR text without
+  `client:` + a private key.
 - **Android native libraries must stay 16 KB page-aligned.** Android 15/16
   devices with 16 KB pages (Honor Magic 8 Pro, newer flagships) reject 4 KB
   ELF-aligned `.so` files with “app not installed”. `build-apk.sh` passes

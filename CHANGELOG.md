@@ -15,6 +15,18 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
+- Android app v0.3.3: handle Android 15/16 edge-to-edge system bar insets
+  in MainActivity and ScanActivity (content no longer overlaps the status or
+  navigation bars); request camera permission on the main screen before
+  opening the scanner, with in-app permission panel and settings fallback in
+  ScanActivity; size the camera preview SurfaceView to the preview aspect ratio
+  (no stretched/rotated preview); validate the profile with the Go bridge
+  before connect and before applying QR/file imports, map YAML errors to a
+  clear Russian hint (a numeric/non-config QR no longer produces a raw Go
+  exception in the connection card), and make the scanner ignore QR codes whose
+  text does not look like a vibe-vpn config. The sample Android config was
+  shortened to the required keys (246 bytes) and its QR regenerated at 1024 px
+  for easier scanning (same client key and server parameters).
 - Android APK v0.3.2 now targets 16 KB page-size devices (Android 15/16
   flagships such as Honor Magic 8 Pro): `gomobile bind` links the arm64 and
   x86_64 Go libraries with `-Wl,-z,max-page-size=16384`/`common-page-size=16384`

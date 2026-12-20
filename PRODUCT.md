@@ -232,8 +232,8 @@ Deliberately not true, and worth knowing before a change:
   dashboard/quick/desync/kill-switch integration, no iOS client, and it has
   only been verified on an x86_64 emulator in Docker (including QR image
   decode matching the YAML exactly), not on physical phones or with release
-  signing; the camera QR preview path has only been compiled, not exercised
-  on a real camera.
+  signing; the camera preview and runtime-permission dialog paths have only
+  been compiled and exercised on an emulator, not on a real camera.
 - The metrics endpoint has no authentication. The config loader refuses any
   address that is not a loopback IP.
 - The control socket is created with mode 0666.

@@ -101,11 +101,16 @@ client:
 ```
 
 The app reads the YAML from its internal `files/client.yaml` or the editor on
-the screen. «Сканировать QR» opens the camera scanner (ZXing Core); «Файл / QR»
-uses the system file picker to import a YAML file or decode a QR PNG/JPEG
-image. The QR contains the YAML config text itself. Keys stay in app-private
+the screen. «Сканировать QR» asks for camera permission on the main screen,
+then opens the scanner (ZXing Core) with a preview fitted to the camera aspect
+ratio; only QR text containing a `client:` config with a private key is
+accepted, other QR codes are ignored with a hint. «Файл / QR» uses the system
+file picker to import a YAML file or decode a QR PNG/JPEG image, and the
+profile is validated through the Go bridge before connecting (invalid text
+such as a bare number is rejected with a Russian hint instead of a raw Go
+error). The QR contains the YAML config text itself. Keys stay in app-private
 storage; encrypted `private_key_encrypted` is supported via the passphrase
-field. TLS is supported by the bridge, but
+field. System bar insets are applied explicitly on Android 15/16 edge-to-edge. TLS is supported by the bridge, but
 `tls.ca` must point to a file readable inside the app sandbox (for example
 pushed with `adb shell run-as com.vibevpn.android ...`), or use
 `tls.insecure: true` for lab servers only.

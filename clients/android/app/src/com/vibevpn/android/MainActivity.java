@@ -1,22 +1,29 @@
 package com.vibevpn.android;
 
+import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.VpnService;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -28,6 +35,7 @@ import com.google.zxing.MultiFormatReader;
 import com.google.zxing.RGBLuminanceSource;
 import com.google.zxing.Result;
 import com.google.zxing.common.HybridBinarizer;
+import com.vibevpn.mobile.Mobile;
 
 import org.json.JSONObject;
 
@@ -49,6 +57,7 @@ public class MainActivity extends Activity {
     private static final int REQ_VPN = 1001;
     private static final int REQ_SCAN = 1002;
     private static final int REQ_FILE = 1003;
+    private static final int REQ_CAMERA = 1004;
     private static final String PREFS = "vibe";
     private static final String PREF_CONFIG = "client_yaml";
 
@@ -108,8 +117,21 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         Window w = getWindow();
-        w.setStatusBarColor(NIGHT);
-        w.setNavigationBarColor(NIGHT);
+        w.getDecorView();
+        if (Build.VERSION.SDK_INT >= 30) {
+            // Android 15/16 enforces edge-to-edge for targetSdk 35: draw behind
+            // the bars but pad content via the WindowInsets listener below.
+            w.setDecorFitsSystemWindows(false);
+            WindowInsetsController c = w.getInsetsController();
+            if (c != null) {
+                c.setSystemBarsAppearance(0,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+            }
+        } else {
+            w.setStatusBarColor(NIGHT);
+            w.setNavigationBarColor(NIGHT);
+        }
         buildUi();
         loadConfig();
         if (getIntent() != null && getIntent().getBooleanExtra("autostart", false)) {
@@ -195,6 +217,18 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(NIGHT);
         scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        if (Build.VERSION.SDK_INT >= 30) {
+            scroll.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
+                @Override
+                public WindowInsets onApplyWindowInsets(View v, WindowInsets insets) {
+                    android.graphics.Insets bars = insets.getInsets(
+                            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                    v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                    return insets;
+                }
+            });
+        }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -291,7 +325,7 @@ public class MainActivity extends Activity {
         scanBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                startActivityForResult(new Intent(MainActivity.this, ScanActivity.class), REQ_SCAN);
+                scanQr();
             }
         });
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
@@ -355,7 +389,7 @@ public class MainActivity extends Activity {
         logCard.addView(logsView, matchWrap(10));
         root.addView(logCard, matchWrap(14));
 
-        TextView footer = text("vibe-vpn 0.3.2 · Android MVP", 10, FAINT, "sans-serif", Typeface.NORMAL);
+        TextView footer = text("vibe-vpn 0.3.3 · Android MVP", 10, FAINT, "sans-serif", Typeface.NORMAL);
         footer.setGravity(Gravity.CENTER);
         root.addView(footer, matchWrap(18));
 
@@ -409,6 +443,31 @@ public class MainActivity extends Activity {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_CONFIG, yaml).apply();
     }
 
+    private String friendlyConfigError(String msg) {
+        if (msg == null) {
+            msg = "";
+        }
+        if (msg.contains("yaml:") || msg.contains("cannot unmarshal") || msg.contains("config: file must contain")) {
+            return "В профиле не YAML-конфиг vibe-vpn: вставьте файл android-client.yaml или отсканируйте правильный QR (текст должен начинаться с client:).";
+        }
+        if (msg.contains("client_ip")) {
+            return "В конфиге нет корректного client_ip — для Android он обязателен.";
+        }
+        if (msg.contains("private_key")) {
+            return "В конфиге нет приватного ключа (private_key).";
+        }
+        return "Конфиг не подходит: " + msg;
+    }
+
+    private String validateYaml(String yaml) {
+        try {
+            Mobile.describeConfig(yaml);
+            return null;
+        } catch (Throwable t) {
+            return friendlyConfigError(String.valueOf(t.getMessage()));
+        }
+    }
+
     private void applyYaml(String yaml, String toast) {
         if (yaml == null) {
             return;
@@ -418,9 +477,55 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "Пустой конфиг", Toast.LENGTH_SHORT).show();
             return;
         }
+        String err = validateYaml(clean);
+        if (err != null) {
+            Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+            return;
+        }
         configEditor.setText(clean + "\n");
         saveConfig(clean + "\n");
         Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+    }
+
+    private void scanQr() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN);
+            return;
+        }
+        // Ask for camera permission on the main screen (not over a camera
+        // SurfaceView); the dialog stays fully clickable on Honor MagicOS.
+        requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
+    }
+
+    private void showCameraPermissionDialog() {
+        new AlertDialog.Builder(this)
+                .setTitle("Нужна камера")
+                .setMessage("Разрешите доступ к камере в настройках приложения, чтобы сканировать QR-код конфига. Можно также импортировать QR-картинку или YAML через «Файл / QR».")
+                .setPositiveButton("Настройки", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", getPackageName(), null));
+                        startActivity(i);
+                    }
+                })
+                .setNegativeButton("Отмена", null)
+                .show();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_CAMERA) {
+            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN);
+            } else if (Build.VERSION.SDK_INT >= 23
+                    && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+                showCameraPermissionDialog();
+            } else {
+                Toast.makeText(this, "Без камеры QR не отсканировать", Toast.LENGTH_LONG).show();
+            }
+        }
     }
 
     private void pickFile() {
@@ -474,6 +579,13 @@ public class MainActivity extends Activity {
         String yaml = configEditor.getText().toString();
         if (yaml.trim().isEmpty()) {
             Toast.makeText(this, "Пустой конфиг", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String verr = validateYaml(yaml);
+        if (verr != null) {
+            Toast.makeText(this, verr, Toast.LENGTH_LONG).show();
+            detailText.setText(verr);
+            hintText.setText("Исправьте профиль: «Сканировать QR» или «Файл / QR».");
             return;
         }
         saveConfig(yaml);
@@ -563,6 +675,9 @@ public class MainActivity extends Activity {
             err = o.optString("error", "");
             if (err.isEmpty()) {
                 err = o.optString("run_error", "");
+            }
+            if (!err.isEmpty()) {
+                err = friendlyConfigError(err);
             }
             rtt = o.optDouble("rtt_ms", 0);
             rx = o.optLong("rx_bytes", 0);

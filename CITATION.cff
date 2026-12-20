@@ -8,7 +8,7 @@ authors:
 repository-code: "https://github.com/aa-blinov/vibe-vpn"
 url: "https://aa-blinov.github.io/vibe-vpn/"
 license: "MIT"
-version: "0.3.2"
+version: "0.3.3"
 date-released: "2026-12-20"
 keywords:
   - "vpn"
