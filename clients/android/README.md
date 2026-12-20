@@ -1,0 +1,119 @@
+# Android client
+
+Experimental Android MVP: a `VpnService` shell around the same Go session
+layer and transports as the desktop client. It is built and tested entirely
+inside Docker, including a headless x86_64 emulator with KVM. A debug-signed
+APK is attached to GitHub releases from v0.3.0 onwards
+(`vibe-vpn-v0.3.0-android-debug.apk`); install it via sideload after allowing
+unknown sources, then paste the client YAML (or a QR-scanned config) in the
+editor and press «Подключить».
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `mobile/session.go` | gomobile-bind library: `describeConfig`, `start`, `Session.status/logs/stop`. Loads client YAML, wraps the `VpnService` TUN fd as a `tun.Device`, dials through `internal/clientdial`, runs `session.NewClient`. |
+| `app/` | Minimal Java `MainActivity` + `TunnelService` (no AndroidX/Gradle): YAML editor, connect/disconnect, live status/logs, foreground notification. |
+| `build-apk.sh` | Builds the AAR with `gomobile bind`, compiles resources with `aapt2`, packages/dex/signs the debug APK without Gradle. |
+| `test-in-docker.sh` | Boots the emulator, starts a real `vibe-vpn server` in the container, installs the APK, starts the VPN via `adb`, waits for the handshake and checks `ping` through the tunnel. |
+| `run-docker-test.sh` | Host wrapper that builds the image/APK and runs the emulator test. |
+| `Dockerfile` | Go 1.26 + gomobile, Android SDK/NDK (platform 35, build-tools 35, NDK r27), emulator and `system-images;android-30;default;x86_64`. |
+
+## Build and test in Docker
+
+From WSL/Linux with Docker and `/dev/kvm`:
+
+```bash
+docker build -t vibe-vpn-android clients/android
+bash clients/android/run-docker-test.sh
+```
+
+The test script:
+
+1. builds the APK (`clients/android/build/vibe-vpn-debug.apk`);
+2. runs `vibe-vpn setup server/client -mode game` and starts a real UDP server
+   on `0.0.0.0:4433` inside the container (the emulator reaches it as
+   `10.0.2.2`);
+3. boots the headless emulator (`-no-window -gpu swiftshader_indirect` with
+   `/dev/kvm`), installs the APK and pushes a client YAML with
+   `client_ip: 10.77.0.2`;
+4. grants the VPN app-op (`appops set com.vibevpn.android ACTIVATE_VPN allow`),
+   launches `MainActivity --ez autostart true`, waits for `"connected":true`
+   in logcat and pings the tunnel gateway `10.77.0.1` through the VPN.
+
+Build only the APK:
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src -v vibe-go-mod:/go/pkg/mod \
+    vibe-vpn-android bash clients/android/build-apk.sh
+```
+
+Run an interactive emulator for debugging:
+
+```bash
+docker run --rm -it --device /dev/kvm --device /dev/net/tun --privileged --shm-size=2g \
+    -v "$PWD:/src" -w /src vibe-vpn-android bash
+# inside the container:
+emulator -avd vibe -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -accel on &
+adb wait-for-device
+```
+
+If WSL has a tunnel MTU below 1500 (for example 1280 while a VPN is active)
+and apt/Docker pulls stall in TLS handshakes, clamp MSS on the WSL host or
+give containers a 1280 MTU network:
+
+```bash
+sudo iptables -t mangle -A FORWARD -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu
+```
+
+## Configuration on Android
+
+`client_ip` is required on Android: `VpnService.Builder` must add the tunnel
+address and routes before `establish()`, while the desktop client learns its
+address during the handshake. The client puts `client_ip` into the encrypted
+handshake3 payload as a preferred IPv4 address; the server honors it when the
+address is free and inside its subnet, and otherwise falls back to the next
+free pool address. In the fallback case the session still runs and `Status()`
+reports `"ip_mismatch":true` with a log warning, but the TUN address will not
+match.
+
+Example minimal UDP config:
+
+```yaml
+client:
+  server: 203.0.113.1:4433
+  transport: udp
+  udp_server: 203.0.113.1:4433
+  private_key: <base64>
+  server_public_key: <base64>
+  client_ip: 10.77.0.2
+  mtu: 1280
+  keepalive_interval: 10
+  session_timeout: 300
+  setup_routing: false
+  setup_dns: false
+  shaping:
+    padding: none
+```
+
+The app reads the YAML from its internal `files/client.yaml` or the editor on
+the screen. Keys stay in app-private storage; encrypted `private_key_encrypted`
+is supported via the passphrase field. TLS is supported by the bridge, but
+`tls.ca` must point to a file readable inside the app sandbox (for example
+pushed with `adb shell run-as com.vibevpn.android ...`), or use
+`tls.insecure: true` for lab servers only.
+
+## Current limitations (MVP)
+
+- IPv4 only on Android: only `0.0.0.0/0` is routed into the TUN; IPv6 is not
+  tunnelled yet. DNS resolvers are set to `1.1.1.1` and `8.8.8.8` through the
+  tunnel.
+- The app excludes itself with `addDisallowedApplication` so Go's dialer does
+  not loop into the VPN. Per-socket `VpnService.protect()` is not wired up.
+- No `Dashboard`, `quick`, `desync`, kill-switch or system DNS proxy settings
+  yet; the YAML fields for routing/desync are ignored with log notes.
+- Private keys are stored as plaintext YAML in app-private storage unless the
+  config uses `private_key_encrypted`; Android Keystore integration is future
+  work.
+- No always-on VPN provisioning or per-app split tunnelling UI yet (the system
+  VPN settings can still enable always-on for this app).

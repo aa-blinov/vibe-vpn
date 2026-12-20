@@ -1,7 +1,7 @@
 GO      ?= go
 BIN     := bin/vibe-vpn
 PKG     := ./cmd/vpn
-VERSION ?= 0.2.0
+VERSION ?= 0.3.0
 PREFIX  ?= /usr/local
 DESTDIR ?=
 
@@ -34,10 +34,10 @@ fmt:
 	gofmt -w $$($(GO) list -f '{{.Dir}}' ./... | xargs -I{} find {} -name '*.go')
 
 test:
-	$(GO) test -count=1 ./internal/... ./cmd/...
+	$(GO) test -count=1 ./internal/... ./cmd/... ./clients/android/mobile/
 
 cover:
-	$(GO) test -count=1 -cover ./internal/... ./cmd/...
+	$(GO) test -count=1 -cover ./internal/... ./cmd/... ./clients/android/mobile/
 
 # Performance gates: AEAD seal+open latency, loopback session pipeline
 # throughput and a stateless first-datagram cookie flood with zero state.

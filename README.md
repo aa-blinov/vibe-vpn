@@ -78,6 +78,7 @@ curl -fsSL https://aa-blinov.github.io/vibe-vpn/install | bash
 | --- | --- | --- |
 | Linux | server and client | root, `/dev/net/tun`, `iproute2`, `nftables` for NAT |
 | Windows | client only | Administrator, `wintun.dll` beside the binary |
+| Android | client only (experimental) | VpnService consent; build/test in Docker per `clients/android/README.md` |
 
 The server is Linux-only. The Windows client runs the same protocol, the
 same session layer and the same three carriers.
@@ -178,6 +179,16 @@ same session layer and the same three carriers.
   pick a config, connect through the service, and poll the client's
   ctl socket for live status; `vibe-vpn ssh` ensures the tunnel is up
   and then execs the system OpenSSH client.
+- **Ships an experimental Android client.** `clients/android` reuses the
+  same Go session layer through gomobile bind inside a `VpnService` app
+  (YAML editor, connect/disconnect, live status and logs). The app
+  excludes itself from the VPN so the Go dialer reaches the server, requires
+  `client_ip` because Android configures TUN routes before the handshake, and
+  is IPv4-only for now (see `clients/android/README.md`).
+  `clients/android/run-docker-test.sh` builds the APK and runs it in a
+  headless x86_64 emulator inside Docker against a real server in the same
+  container, checking the handshake, the server's session list, ping through
+  the tunnel and a graceful stop.
 
 ## How it works
 
@@ -242,11 +253,13 @@ assigns the tunnel address in the first encrypted frame.
 | --- | --- |
 | `cmd/vpn/` | The CLI: `server`, `client`, `setup`, `enroll`, `keygen`, `certgen`, `status`, `dashboard`, `quick`. |
 | `internal/crypto/` | The Noise handshake wrapper, key encoding, passphrase-encrypted keys, handshake cookies. |
+| `internal/clientdial/` | Transport selection and Happy Eyeballs dialer shared by the CLI and Android bridge. |
 | `internal/session/` | The session state machine, the server session manager, the address pool, the statistics. |
 | `internal/framing/` | The wire format, the padding policies, the jitter decorator. |
 | `internal/protocol/` | Message types and the anti-replay sliding window. |
 | `internal/transport/` | The `Transport` interface and the UDP, TLS and raw TCP carriers. |
-| `internal/tun/` | The Linux TUN device and the Windows Wintun adapter. |
+| `internal/tun/` | The Linux TUN device, the Windows Wintun adapter and the Android fd adapter. |
+| `clients/android/` | Experimental Android `VpnService` client, gomobile bridge and Docker emulator test. |
 | `internal/routing/` | TUN addresses, routes, IPv4 forwarding and nftables NAT, run through `ip`, `sysctl` and `nft`. |
 | `internal/desync/` | The nfqws integration for DPI desync of the tunnel's own TCP flow. |
 | `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/`, `internal/webui/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket and the embedded local dashboard. |

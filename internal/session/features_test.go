@@ -378,6 +378,31 @@ func TestDeadPeerTriggersFastReconnect(t *testing.T) {
 	}
 }
 
+// TestClientPreferredIPHonored pins the handshake3 preferred-address hint:
+// a client that asks for a free address inside the subnet gets it, while a
+// client with no preference still gets the first free pool address.
+func TestClientPreferredIPHonored(t *testing.T) {
+	serverKP := testKeypair(t)
+	srv := startServer(t, serverKP, testSubnet(t), 1280, nil)
+
+	preferred := net.ParseIP("10.77.0.7")
+	client, _, assigned := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{
+		ClientIP: preferred,
+	})
+	got := waitAssigned(t, assigned)
+	if !got.Equal(preferred) {
+		t.Fatalf("preferred client assigned %v, want %v", got, preferred)
+	}
+	_ = client
+
+	defaultClient, _, assigned2 := newTestClient(t, srv, testKeypair(t), serverKP.Public, ClientConfig{})
+	got2 := waitAssigned(t, assigned2)
+	if !got2.Equal(net.ParseIP("10.77.0.2")) {
+		t.Fatalf("default client assigned %v, want 10.77.0.2", got2)
+	}
+	_ = defaultClient
+}
+
 // ---------------------------------------------------------------- session list
 
 func TestManagerSessionsSnapshot(t *testing.T) {

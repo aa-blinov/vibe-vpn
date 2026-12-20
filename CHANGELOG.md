@@ -15,6 +15,23 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
+- Experimental Android client (`clients/android`): a gomobile-bind library
+  (`clients/android/mobile`) wraps the existing Go session and the shared
+  dialer (extracted to `internal/clientdial`), adapts the `VpnService` TUN fd
+  via `tun.OpenFD`, and requires `client_ip` because Android must add routes
+  before `establish()`. The client sends `client_ip` as a 4-byte preferred
+  IPv4 hint in the encrypted handshake3 payload; the server honors it when the
+  address is free and inside its subnet and falls back to the pool otherwise
+  (older clients/servers ignore the optional payload). The Java app has a YAML
+  editor, connect/disconnect,
+  live status/logs and a foreground notification; it excludes itself from the
+  VPN so the Go dialer does not loop. `clients/android/run-docker-test.sh`
+  builds the debug APK with `gomobile bind`, `aapt2`, `d8` and `apksigner`,
+  boots a headless x86_64 Android 11 emulator with KVM in Docker and verifies
+  a real handshake, server session, `ping 10.77.0.1` through the VpnService and
+  graceful stop against an in-container server. `config.Parse` is exported for
+  the bridge, CI now formats/tests `clients/android/mobile`, and `go.mod`
+  records `golang.org/x/mobile` as a tool-only dependency.
 - Game and stealth presets: `setup server|client -mode game` and one-command
   `server`/`client -mode game` generate a low-latency profile (`transport: udp`
   on the client, zero padding, jitter, decoys and pacing on both sides), while

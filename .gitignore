@@ -7,5 +7,6 @@ clients/linux/vibe-vpn-ui
 *.pcap
 *.test
 *.history.jsonl
+clients/android/build/
 server.yaml
 client.yaml

@@ -10,7 +10,7 @@ all of it.
 
 ```bash
 make build         # build ./bin/vibe-vpn
-make test          # go test -count=1 ./internal/... ./cmd/...
+make test          # go test -count=1 ./internal/... ./cmd/... ./clients/android/mobile/
 make cover         # the same suite with per-package coverage
 make vet           # go vet ./...
 make fmt           # gofmt over every package
@@ -22,7 +22,10 @@ make build-windows # dist/vibe-vpn.exe, a Windows binary built on Linux
 
 Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 `make integration` and `make soak` need root, `iproute2`, `nftables` and
-`/dev/net/tun`. The fuzz targets CI runs are `FuzzSealOpen` in
+`/dev/net/tun`. The Android client builds and runs an emulator test inside
+Docker: `bash clients/android/run-docker-test.sh` (see
+`clients/android/README.md`; needs `/dev/kvm`, `/dev/net/tun` and a privileged
+container). The fuzz targets CI runs are `FuzzSealOpen` in
 `internal/framing`, `FuzzReplayWindow` in `internal/protocol` and
 `FuzzParse` in `internal/ippkt`.
 
@@ -40,10 +43,12 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 | `internal/framing/` | The wire format, the padding policies, the jitter decorator. |
 | `internal/protocol/` | Message types and the replay window. |
 | `internal/transport/` | The `Transport` interface, plus `udp`, `tlsx`, `rawtcp` and the shared `framed` length-prefix helper. |
-| `internal/tun/` | The Linux TUN device and the Windows Wintun adapter behind one `Device` interface. |
+| `internal/clientdial/` | Transport selector, TLS/raw/UDP dialers and Happy Eyeballs rotation shared by the CLI and `clients/android/mobile`. |
+| `internal/tun/` | The Linux TUN device, the Windows Wintun adapter and the Android fd adapter behind one `Device` interface. |
 | `internal/routing/` | `ip`, `sysctl` and `nft` calls for addresses, routes, forwarding and NAT. |
 | `internal/desync/` | Zapret DPI desync: nfqws/nfqws2 + nftables on Linux, winws/winws2 + WinDivert on Windows. |
 | `internal/ippkt/`, `internal/pcap/`, `internal/metrics/`, `internal/ctl/`, `internal/webui/` | IPv4 header parsing, pcap capture, the Prometheus endpoint, the control socket, the embedded loopback dashboard server. |
+| `clients/android/` | Experimental Android client: gomobile session bridge, Java `VpnService` app, Docker build/emulator test. |
 | `internal/history/` | JSONL status-snapshot recorder/reader (`<config>.history.jsonl`, 5 s interval, 24 h retention) used by daemons and the dashboard chart. |
 | `test/integration/` | The netns test and the soak test. Both are skipped unless `VPN_INTEGRATION` or `VPN_SOAK` is set. |
 | `docs/` | The protocol specification, the threat model, the deployment guide, the audit status. |
@@ -51,6 +56,39 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 
 ## Traps
 
+- **The Android client is a VpnService shell around the same Go session.**
+  `clients/android/mobile` is a gomobile-bind library: `describeConfig`
+  validates the YAML and exposes `client_ip`/`mtu`; `start` wraps the
+  VpnService TUN fd with `tun.OpenFD` and runs `session.NewClient` through the
+  shared `internal/clientdial` dialer (the CLI uses the same package). Android
+  `VpnService.Builder` must add the tunnel address and routes before
+  `establish()`, so `client_ip` is mandatory on Android. The client sends that
+  preferred IPv4 address in the encrypted handshake3 payload (4 bytes); the
+  server honors it when the address is free and inside its subnet, otherwise
+  it falls back to the next free pool address and `Status()` reports
+  `ip_mismatch` with a warning. The app calls
+  `addDisallowedApplication(getPackageName())` so Go's sockets bypass the VPN
+  instead of looping; `VpnService.protect()` is not wired up yet. The MVP is
+  IPv4-only, sets DNS to 1.1.1.1/8.8.8.8, and ignores `desync`, ctl, metrics
+  and the desktop dashboard. Build/test in Docker via
+  `clients/android/run-docker-test.sh`; the image needs `/dev/kvm` and, for the
+  local test server, `/dev/net/tun` + `--privileged`. On WSL with a <1500 MTU
+  tunnel, clamp TCP MSS (see `clients/android/README.md`) if package downloads
+  stall.
+- **golang.org/x/mobile is a tool-only dependency.** `go.mod` carries a
+  `tool (...)` block for `gobind`/`gomobile` and a `golang.org/x/mobile`
+  require; this is what lets `gomobile bind` run from the module in Go 1.26.
+  It is build-time only and not linked into `vibe-vpn`, but do not drop the
+  tool block or `clients/android/build-apk.sh` fails with “gomobile bind
+  requires golang.org/x/mobile in the current module”.
+- **The Android Docker test needs a fresh AVD and real privileges.**
+  `clients/android/run-docker-test.sh` starts a privileged container with
+  `/dev/kvm`, `/dev/net/tun` and `--shm-size=2g`; the script builds the APK,
+  starts a real `vibe-vpn server` in the same container and drives the emulator
+  over adb (app-ops `ACTIVATE_VPN allow` for consent). On WSL with a <1500 MTU
+  tunnel, apt/SDK downloads need an MSS clamp or host-network downloads; the
+  committed Dockerfile already uses `Acquire::http::Pipeline-Depth=0`,
+  `No-Cache` and a Debian mirror to avoid stalled apt fetches.
 - **Setup presets live in two places.** `setup -mode game|stealth` and the
   one-command `server`/`client -mode` select the generated config; the
   dashboard profile editor has matching «Игра»/«Скрытность» buttons that only

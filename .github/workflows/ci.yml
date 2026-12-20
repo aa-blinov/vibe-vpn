@@ -16,15 +16,15 @@ jobs:
           go-version: '1.26.12'
           cache: true
       - name: fmt
-        run: test -z "$(gofmt -l cmd internal test)"
+        run: test -z "$(gofmt -l cmd internal test clients/android/mobile)"
       - name: vet
         run: go vet ./...
       - name: build
         run: make build
       - name: test (race)
-        run: go test -race -count=1 ./internal/...
+        run: go test -race -count=1 ./internal/... ./clients/android/mobile/
       - name: coverage
-        run: go test -count=1 -cover ./internal/...
+        run: go test -count=1 -cover ./internal/... ./clients/android/mobile/
 
   perf:
     name: perf gates + stress

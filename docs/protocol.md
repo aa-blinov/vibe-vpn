@@ -157,8 +157,15 @@ Noise XK with the client pinning the server's static public key:
 ```
 C -> S: e, es        (payload: session tag)
 S -> C: e, ee        (payload: empty)
-C -> S: s, se        (payload: empty)   -> Split()
+C -> S: s, se        (payload: optional preferred IPv4, 4 bytes)   -> Split()
 ```
+
+The optional 4-byte payload in message 3 is the client's preferred tunnel
+IPv4 address (the Android client needs `client_ip` because VpnService adds
+addresses and routes before `establish()`). Older clients send an empty
+payload; older servers ignore the payload. The server validates the hint
+against its subnet and free pool and falls back to the first free address if
+it is invalid or already allocated.
 
 - The client is authenticated by its static key (message 3); when the server
   has a `peers` allowlist, only client keys listed there are admitted. An

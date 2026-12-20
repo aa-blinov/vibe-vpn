@@ -173,6 +173,19 @@ Confirmed by the code:
   documented as an SSH port-forward to the loopback listener.
 - Releases for linux/amd64, linux/arm64 and windows/amd64, as tarballs,
   `.deb`, `.rpm` and a zip, plus an installer that verifies the SHA-256.
+- An experimental Android client (`clients/android`): a gomobile-bind bridge
+  over `internal/session` and the shared `internal/clientdial` dialer inside a
+  Java `VpnService` app. The app edits a client YAML, connects/disconnects,
+  shows live status/logs and a foreground notification; the VpnService TUN fd
+  is adapted by `tun.OpenFD`. It requires `client_ip` (Android must add the
+  tunnel address/routes before `establish()`); the address travels in the
+  encrypted handshake3 payload as a preferred IPv4 hint and the server honors
+  it when free. It routes IPv4 `0.0.0.0/0`, sets
+  DNS to 1.1.1.1/8.8.8.8 and excludes itself from the VPN with
+  `addDisallowedApplication`. `clients/android/run-docker-test.sh` builds the
+  APK and runs a headless x86_64 Android 11 emulator in Docker with KVM and a
+  real in-container UDP server, verifying the handshake, server session
+  counters, `ping 10.77.0.1` through the VpnService and a graceful stop.
 - A Docker recipe for the server and the client.
 
 Deliberately not true, and worth knowing before a change:
@@ -207,7 +220,14 @@ Deliberately not true, and worth knowing before a change:
 - The server is Linux-only, and the desync path needs the nfqws binary
   built from zapret.
 - The client needs root or `CAP_NET_ADMIN`, on the host that owns the
-  routes.
+  routes. The Android client is an exception (VpnService gives it TUN access
+  without root), but it is an IPv4-only debug MVP: no IPv6 routes, no
+  `VpnService.protect()` per-socket hook (it uses `addDisallowedApplication`),
+  no Keystore storage (YAML stays in app-private storage unless
+  `private_key_encrypted` is used, and the editor displays the YAML), no
+  dashboard/quick/desync/kill-switch integration, no iOS client, and it has
+  only been verified on an x86_64 emulator in Docker, not on physical phones
+  or with release signing.
 - The metrics endpoint has no authentication. The config loader refuses any
   address that is not a loopback IP.
 - The control socket is created with mode 0666.

@@ -236,12 +236,22 @@ func Load(path string) (*File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return Parse(raw)
+}
+
+// Parse unmarshals a YAML document, requires exactly one role section and
+// fills in defaults. It is used by Load and by the mobile bridge, which
+// receives the config as a string instead of a file.
+func Parse(raw []byte) (*File, error) {
 	f := &File{}
 	if err := yaml.Unmarshal(raw, f); err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	if f.Client == nil && f.Server == nil {
 		return nil, errors.New("config: file must contain a client or server section")
+	}
+	if f.Client != nil && f.Server != nil {
+		return nil, errors.New("config: file must contain only one of client or server")
 	}
 	if f.Client != nil {
 		f.Client.ApplyDefaults()

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aa-blinov/vibe-vpn/internal/clientdial"
 	"github.com/aa-blinov/vibe-vpn/internal/transport"
 )
 
@@ -35,7 +36,7 @@ func TestRotatingDialerFailsOverAfterHandshakeFailure(t *testing.T) {
 			return &fakeTransport{id: id}, nil
 		}
 	}
-	dial, reset := rotatingDialer([]func() (transport.Transport, error){
+	dial, reset := clientdial.RotatingDialer([]func() (transport.Transport, error){
 		mk("tls", nil),
 		mk("raw", errors.New("raw unreachable")),
 		mk("udp", nil),
@@ -69,16 +70,16 @@ func TestRotatingDialerFailsOverAfterHandshakeFailure(t *testing.T) {
 // a slow primary does not block the secondary, which is launched after the
 // delay and wins; when the primary connects later it is closed, not leaked.
 func TestRotatingDialerHappyEyeballsStaggersAndClosesLoser(t *testing.T) {
-	old := happyEyeballsDelay
-	happyEyeballsDelay = 20 * time.Millisecond
-	t.Cleanup(func() { happyEyeballsDelay = old })
+	old := clientdial.HappyEyeballsDelay
+	clientdial.HappyEyeballsDelay = 20 * time.Millisecond
+	t.Cleanup(func() { clientdial.HappyEyeballsDelay = old })
 
 	primaryStarted := make(chan struct{})
 	releasePrimary := make(chan struct{})
 	primaryClosed := make(chan struct{})
 	var once sync.Once
 	var secondCalled atomic.Int32
-	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+	dial, _ := clientdial.RotatingDialer([]func() (transport.Transport, error){
 		func() (transport.Transport, error) {
 			close(primaryStarted)
 			<-releasePrimary
@@ -95,7 +96,7 @@ func TestRotatingDialerHappyEyeballsStaggersAndClosesLoser(t *testing.T) {
 	if err != nil || tr.(*fakeTransport).id != "udp" {
 		t.Fatalf("winner = %v err %v, want udp", tr, err)
 	}
-	if time.Since(start) < happyEyeballsDelay {
+	if time.Since(start) < clientdial.HappyEyeballsDelay {
 		t.Fatalf("secondary launched too early: %v", time.Since(start))
 	}
 	if secondCalled.Load() != 1 {
@@ -121,12 +122,12 @@ func TestRotatingDialerHappyEyeballsStaggersAndClosesLoser(t *testing.T) {
 // that connects before the stagger delay wins alone and never spawns the
 // secondary dialer.
 func TestRotatingDialerHappyEyeballsFastPrimaryWins(t *testing.T) {
-	old := happyEyeballsDelay
-	happyEyeballsDelay = time.Second
-	t.Cleanup(func() { happyEyeballsDelay = old })
+	old := clientdial.HappyEyeballsDelay
+	clientdial.HappyEyeballsDelay = time.Second
+	t.Cleanup(func() { clientdial.HappyEyeballsDelay = old })
 
 	var secondCalled atomic.Int32
-	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+	dial, _ := clientdial.RotatingDialer([]func() (transport.Transport, error){
 		func() (transport.Transport, error) { return &fakeTransport{id: "tls"}, nil },
 		func() (transport.Transport, error) {
 			secondCalled.Add(1)
@@ -145,12 +146,12 @@ func TestRotatingDialerHappyEyeballsFastPrimaryWins(t *testing.T) {
 // TestRotatingDialerHappyEyeballsErrorStartsNextImmediately makes sure a
 // failed dial accelerates the race instead of waiting out the stagger timer.
 func TestRotatingDialerHappyEyeballsErrorStartsNextImmediately(t *testing.T) {
-	old := happyEyeballsDelay
-	happyEyeballsDelay = 5 * time.Second
-	t.Cleanup(func() { happyEyeballsDelay = old })
+	old := clientdial.HappyEyeballsDelay
+	clientdial.HappyEyeballsDelay = 5 * time.Second
+	t.Cleanup(func() { clientdial.HappyEyeballsDelay = old })
 
 	start := time.Now()
-	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+	dial, _ := clientdial.RotatingDialer([]func() (transport.Transport, error){
 		func() (transport.Transport, error) { return nil, errors.New("tls blocked") },
 		func() (transport.Transport, error) { return &fakeTransport{id: "udp"}, nil },
 	}, nil)
@@ -158,13 +159,13 @@ func TestRotatingDialerHappyEyeballsErrorStartsNextImmediately(t *testing.T) {
 	if err != nil || tr.(*fakeTransport).id != "udp" {
 		t.Fatalf("winner = %v err %v, want udp", tr, err)
 	}
-	if elapsed := time.Since(start); elapsed >= happyEyeballsDelay/2 {
+	if elapsed := time.Since(start); elapsed >= clientdial.HappyEyeballsDelay/2 {
 		t.Fatalf("next carrier was delayed by %v after an immediate error", elapsed)
 	}
 }
 
 func TestRotatingDialerAllFail(t *testing.T) {
-	dial, _ := rotatingDialer([]func() (transport.Transport, error){
+	dial, _ := clientdial.RotatingDialer([]func() (transport.Transport, error){
 		func() (transport.Transport, error) { return nil, errors.New("a") },
 		func() (transport.Transport, error) { return nil, errors.New("b") },
 	}, nil)

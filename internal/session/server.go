@@ -1069,9 +1069,16 @@ func (s *serverSession) handshake3(data []byte) error {
 	if s.hs == nil {
 		return nil
 	}
-	_, c2s, s2c, err := s.hs.Read(data)
+	payload, c2s, s2c, err := s.hs.Read(data)
 	if err != nil {
 		return errFatal // authentication failure
+	}
+	// Newer clients put their preferred IPv4 address (4 bytes) in the
+	// encrypted handshake3 payload; older clients send no payload. The pool
+	// treats it as a hint and falls back to the next free address when it is
+	// invalid, outside the subnet or already taken.
+	if len(payload) == 4 {
+		s.requestedIP = net.IPv4(payload[0], payload[1], payload[2], payload[3])
 	}
 	s.clientKey = s.hs.PeerStatic()
 	if !s.mgr.allowPeer(s.clientKey) {

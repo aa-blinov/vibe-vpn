@@ -389,7 +389,17 @@ func (c *Client) handshake(ctx context.Context) error {
 		return err
 	}
 
-	m3, c2s, s2c, err := hs.Write(nil)
+	// Optional preferred IPv4 address in the encrypted handshake3 payload. The
+	// server honors it when the address is free and inside its subnet; an older
+	// server ignores the extra payload, so this stays backward compatible. An
+	// empty payload keeps the legacy "first free pool address" behavior.
+	var wantIP []byte
+	if c.requestedIP != nil {
+		if ip4 := c.requestedIP.To4(); ip4 != nil {
+			wantIP = ip4
+		}
+	}
+	m3, c2s, s2c, err := hs.Write(wantIP)
 	if err != nil {
 		return err
 	}
