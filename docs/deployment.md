@@ -82,6 +82,25 @@ client:
   raw_server: vpn.example.com:4444 # raw TCP fallback
 ```
 
+### Game and stealth presets
+
+Generate a gaming-oriented client (or the matching server) with `-mode game`:
+
+```bash
+sudo ./bin/vibe-vpn client --server vpn.example.com:443 --peer /etc/vibe-vpn-server \
+  --out /etc/vibe-vpn-client --mode game
+```
+
+`-mode game` writes `transport: udp` and disables padding (`padding` empty /
+`none`), jitter, decoy frames and pacing on the generated config; the same
+flag on `setup server` zeroes the server's shaping. `-mode stealth` (default)
+keeps the camouflage defaults (`padding: web`, `jitter_max_ms: 20`,
+`decoy_interval_s: 2` on the client; `bucket: 128`, `decoy_interval_s: 2` on
+the server). The dashboard's «Формирование трафика» section has the same
+«Игра» / «Скрытность» preset buttons. For games prefer UDP, a wired link and
+a VPS geographically close to the game servers; keep `pacing_mbps: 0`;
+pacing intentionally delays data frames and is not for low-latency traffic.
+
 On each (re)connect the client tries TLS first, then raw TCP. If TLS is
 blocked but raw TCP passes, the tunnel comes up over the fallback without any
 manual action.

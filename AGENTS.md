@@ -51,6 +51,13 @@ Go 1.25 is the floor in `go.mod`; CI and the Docker images use 1.26.
 
 ## Traps
 
+- **Setup presets live in two places.** `setup -mode game|stealth` and the
+  one-command `server`/`client -mode` select the generated config; the
+  dashboard profile editor has matching «Игра»/«Скрытность» buttons that only
+  fill the form (the operator still saves). Game = explicit `transport: udp`
+  on the client and zero padding/jitter/decoys/pacing; stealth = the
+  camouflage defaults. Keep the two in sync and cover changes with
+  `TestSetupModePresets`.
 - **The dashboard is loopback-only and every `/api/` call needs the token.**
   `internal/webui.Start` rejects non-loopback listen addresses, serves
   embedded static assets with a strict CSP, and requires `X-Vibe-Token`

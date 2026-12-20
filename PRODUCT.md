@@ -101,8 +101,11 @@ snapshot on `SIGUSR1`, the Prometheus endpoint when `metrics` is set, and
 `vibe-vpn dashboard -config client.yaml` (or a server config), which serves
 an embedded web dashboard on a loopback address with live throughput,
 counters, logs, Connect/Disconnect for the client and a validated profile
-editor. The server re-reads its config file on `SIGHUP` and applies the peer
-allowlist from it.
+editor. `setup` and the one-command `server`/`client` verbs accept
+`-mode stealth|game` (stealth keeps the camouflage shaping; game forces
+UDP and zeroes padding, jitter, decoys and pacing), and the dashboard offers
+the same two presets. The server re-reads its config file on `SIGHUP` and
+applies the peer allowlist from it.
 
 `vibe-vpn.sh` is the path most operators take: it asks for the domain, the
 port, the subnet and the output directory, generates the keys, the
@@ -159,7 +162,9 @@ Confirmed by the code:
   per-process API token, embedded HTML/CSS/JS (no external assets), live
   status and log tail, client Connect/Disconnect over the existing quick/ctl
   path, and an editable view of client or server profiles that validates
-  through `config.Save` and preserves private keys. The daemon records 5 s
+  through `config.Save` and preserves private keys. The profile editor offers
+  «Игра»/«Скрытность» preset buttons that fill the shaping/transport fields
+  (save stays manual), matching `setup -mode game|stealth`. The daemon records 5 s
   status snapshots to `<config>.history.jsonl` (mode 0600, 24 h retention)
   and the chart exposes 15 min / 1 h / 6 h / 24 h history that survives page
   reloads and restarts. Server profiles expose a live clients table from the

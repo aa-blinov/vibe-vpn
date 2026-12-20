@@ -55,3 +55,57 @@ func TestSetupGeneratesReachablePair(t *testing.T) {
 	}
 	planEq(t, cliCfg.Client, []string{"tls", "udp"})
 }
+
+// TestSetupModePresets pins the two presets: game strips every added delay
+// and forces UDP on the client so games never fall into a TCP carrier;
+// stealth restores the anti-fingerprinting shaping defaults. Unknown modes
+// must fail instead of silently generating the wrong profile.
+func TestSetupModePresets(t *testing.T) {
+	srvDir := filepath.Join(t.TempDir(), "srv-game")
+	cliDir := filepath.Join(t.TempDir(), "cli-game")
+	srvCfgPath, err := setupServerDir(srvDir, "vpn.example.com", "0.0.0.0:443", "0.0.0.0:4433", "", "10.77.0.0/24", "vpn0", "game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cliCfgPath, err := setupClientDir(cliDir, "203.0.113.1:443", srvDir, "", "", false, "", nil, "game")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvCfg, err := config.Load(srvCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := srvCfg.Server.Shaping; got != (config.Shaping{}) {
+		t.Fatalf("game server shaping = %+v, want zero", got)
+	}
+	cliCfg, err := config.Load(cliCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cliCfg.Client.Transport != "udp" {
+		t.Fatalf("game client transport = %q, want udp", cliCfg.Client.Transport)
+	}
+	if got := cliCfg.Client.Shaping; got != (config.Shaping{}) {
+		t.Fatalf("game client shaping = %+v, want zero", got)
+	}
+
+	stealthDir := filepath.Join(t.TempDir(), "cli-stealth")
+	stealthPath, err := setupClientDir(stealthDir, "203.0.113.1:443", srvDir, "", "", false, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stealthCfg, err := config.Load(stealthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stealthCfg.Client.Shaping.Padding != "web" || stealthCfg.Client.Shaping.DecoyIntervalS != 2 || stealthCfg.Client.Shaping.JitterMaxMs != 20 {
+		t.Fatalf("default client shaping = %+v, want web/2/20", stealthCfg.Client.Shaping)
+	}
+	if stealthCfg.Client.Transport != "" {
+		t.Fatalf("default client transport = %q, want auto", stealthCfg.Client.Transport)
+	}
+
+	if _, err := setupClientDir(filepath.Join(t.TempDir(), "bad"), "203.0.113.1:443", srvDir, "", "", false, "", nil, "turbo"); err == nil {
+		t.Fatal("unknown setup mode must fail")
+	}
+}

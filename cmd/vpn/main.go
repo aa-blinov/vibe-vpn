@@ -94,9 +94,10 @@ Usage:
   vibe-vpn server --config server.yaml [flags]   run the server
   vibe-vpn client --config client.yaml [flags]   run the client
   vibe-vpn keygen                                generate an X25519 keypair
-  vibe-vpn setup server -out dir -domain vpn.example.com [--tls-listen 0.0.0.0:443] [--raw-listen 0.0.0.0:4444]
-  vibe-vpn setup client -out dir -server host:443 -peer <server-dir> [--raw-server host:4444]
+  vibe-vpn setup server -out dir -domain vpn.example.com [--tls-listen 0.0.0.0:443] [--raw-listen 0.0.0.0:4444] [--mode stealth|game]
+  vibe-vpn setup client -out dir -server host:443 -peer <server-dir> [--raw-server host:4444] [--mode stealth|game]
                                             generate keys, certificate and configs
+                                            (mode game: UDP only, no shaping/jitter/decoys)
   vibe-vpn enroll -config server.yaml -out dir -server host:443
                                             generate a client key, allowlist it on the server, write client config
   ./vibe-vpn.sh server|client                interactive setup

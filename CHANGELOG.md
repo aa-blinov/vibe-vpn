@@ -15,6 +15,13 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
+- Game and stealth presets: `setup server|client -mode game` and one-command
+  `server`/`client -mode game` generate a low-latency profile (`transport: udp`
+  on the client, zero padding, jitter, decoys and pacing on both sides), while
+  the default `-mode stealth` keeps the anti-fingerprinting shaping (`web` +
+  jitter + decoys on the client, `bucket` + decoys on the server). The dashboard
+  profile editor exposes the same two presets as one-click buttons in the
+  shaping section; unknown modes are rejected.
 - Windows DPI desync via winws/winws2 and the WinDivert driver. The
   desync integration was Linux-only (nftables queue) before; on Windows
   the client now steers its own TCP flow through zapret the same way.

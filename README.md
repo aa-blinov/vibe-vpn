@@ -49,6 +49,15 @@ ping 10.77.0.1
 `10.77.0.1` is the server's tunnel gateway, the first usable address of the
 default `10.77.0.0/16` subnet.
 
+Two presets cover the common trade-offs: `-mode stealth` (the default) keeps
+the anti-fingerprinting shaping (`padding: web` + jitter + decoy frames on the
+client, `bucket` + decoys on the server), while `-mode game` generates a
+low-latency profile: explicit `transport: udp` on the client and zero padding,
+jitter, decoys and pacing on both sides. Setting a `-mode` on a one-command
+run (`vibe-vpn server -mode game` / `vibe-vpn client -mode game`) passes it to
+the generated config. The dashboard profile editor offers the same two
+presets as buttons in the shaping section.
+
 `vibe-vpn.sh` asks the same questions interactively and can install the
 systemd unit for you:
 
@@ -112,7 +121,10 @@ same session layer and the same three carriers.
   (`pacing_mbps`). Small queued packets are packed into one authenticated
   `data-batch` frame when both peers advertise the capability (negotiated
   after the handshake; older peers never receive a batch). The `web` policy
-  samples wire sizes from the distribution of real TLS records.
+  samples wire sizes from the distribution of real TLS records. `setup` and
+  the dashboard expose two presets over these knobs: `stealth` keeps the
+  camouflage defaults, `game` sets `transport: udp` and zeroes padding,
+  jitter, decoys and pacing for low-latency traffic.
 - **Explains oversized packets.** Interface MTU is applied to both IPv4 and
   IPv6; a packet too large for the tunnel gets an ICMP Fragmentation Needed
   (IPv4) or Packet Too Big (IPv6) reply carrying the tunnel MTU instead of

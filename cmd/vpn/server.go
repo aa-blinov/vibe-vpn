@@ -44,12 +44,13 @@ func runServer(args []string) error {
 	sRawListen := fs.String("raw-listen", "", "auto-setup: also listen on this obfs4-style raw TCP port")
 	sSubnet := fs.String("subnet", config.DefaultSubnet, "auto-setup: tunnel subnet")
 	sIface := fs.String("interface", "vpn0", "auto-setup: server tun interface")
+	sMode := fs.String("mode", setupModeStealth, "auto-setup: preset stealth|game")
 	sOut := fs.String("out", "./vibe-vpn-server", "auto-setup: output directory")
 	_ = fs.Parse(args)
 
 	if *cfgPath == "" {
 		// One-command mode: generate everything, then run.
-		generated, err := setupServerDir(*sOut, *sDomain, *sTLSListen, *sListen, *sRawListen, *sSubnet, *sIface)
+		generated, err := setupServerDir(*sOut, *sDomain, *sTLSListen, *sListen, *sRawListen, *sSubnet, *sIface, *sMode)
 		if err != nil {
 			return err
 		}

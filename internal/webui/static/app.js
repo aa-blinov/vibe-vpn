@@ -927,6 +927,60 @@
     ];
   }
 
+  // Dashboard presets mirror `vibe-vpn setup -mode game|stealth`: game strips
+  // every added delay and picks UDP explicitly on the client, stealth restores
+  // the camouflage shaping. Only the form is touched; the operator still saves.
+  const CONFIG_PRESETS = {
+    game: {
+      client: {
+        transport: "udp",
+        shaping: { padding: "", pad_to: 0, bucket: 0, rand_max: 0, decoy_interval_s: 0, jitter_max_ms: 0, pacing_mbps: 0 },
+      },
+      server: {
+        shaping: { padding: "", pad_to: 0, bucket: 0, rand_max: 0, decoy_interval_s: 0, jitter_max_ms: 0, pacing_mbps: 0 },
+      },
+    },
+    stealth: {
+      client: {
+        transport: "",
+        shaping: { padding: "web", pad_to: 0, bucket: 0, rand_max: 0, decoy_interval_s: 2, jitter_max_ms: 20, pacing_mbps: 0 },
+      },
+      server: {
+        shaping: { padding: "bucket", pad_to: 0, bucket: 128, rand_max: 0, decoy_interval_s: 2, jitter_max_ms: 0, pacing_mbps: 0 },
+      },
+    },
+  };
+
+  function applyPreset(role, name) {
+    const form = $("#configForm");
+    if (!form) return;
+    const preset = CONFIG_PRESETS[name] && CONFIG_PRESETS[name][role];
+    if (!preset) return;
+    const set = (key, value) => {
+      const el = form.querySelector(`[data-key="${key}"]`);
+      if (!el) return;
+      if (el.type === "checkbox") el.checked = Boolean(value);
+      else el.value = String(value);
+    };
+    if (Object.prototype.hasOwnProperty.call(preset, "transport")) {
+      set("transport", preset.transport);
+    }
+    for (const [field, value] of Object.entries(preset.shaping)) {
+      set(`shaping.${field}`, value);
+    }
+    setDirty(true);
+    toast(name === "game" ? "Пресет «Игра»: UDP, без добивки, джиттера и пустышек" : "Пресет «Скрытность»: добивка, джиттер и пустышки");
+  }
+
+  function presetRow(role) {
+    return h("div", { class: "preset-row" }, [
+      h("span", { class: "preset-label", text: "Пресет:" }),
+      h("button", { class: "btn outline small", type: "button", onclick: () => applyPreset(role, "game") }, ["Игра"]),
+      h("button", { class: "btn outline small", type: "button", onclick: () => applyPreset(role, "stealth") }, ["Скрытность"]),
+      h("span", { class: "preset-note", text: "Игра — UDP и нулевые задержки; скрытность — добивка и фоновый шум. Не забудьте сохранить." }),
+    ]);
+  }
+
   function keyStatusSection(privateSet, encrypted, extraNode) {
     const pills = [];
     if (privateSet) {
@@ -1019,7 +1073,7 @@
       ]),
     ]);
 
-    const shaping = section("Формирование трафика", "Добивка, джиттер, фоновые кадры и ограничение скорости.", [grid(...shapingFields(c.shaping))]);
+    const shaping = section("Формирование трафика", "Добивка, джиттер, фоновые кадры и ограничение скорости.", [presetRow("client"), grid(...shapingFields(c.shaping))]);
 
     const endpoints = section("Сокеты и диагностика", "Локальный сокет управления и метрики. Оба должны оставаться на loopback.", [
       grid(
@@ -1097,7 +1151,7 @@
       ]),
     ]);
 
-    const shaping = section("Формирование трафика", "Добивка, джиттер, фоновые кадры и ограничение скорости на отправке.", [grid(...shapingFields(c.shaping))]);
+    const shaping = section("Формирование трафика", "Добивка, джиттер, фоновые кадры и ограничение скорости на отправке.", [presetRow("server"), grid(...shapingFields(c.shaping))]);
 
     const peers = section("Допуск клиентов", "Если список не пуст, проходят только клиенты с указанными статическими публичными ключами.", [
       textareaField({

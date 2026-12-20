@@ -56,12 +56,13 @@ func runClientCtx(parentCtx context.Context, args []string) error {
 	cUDPServer := fs.String("udp-server", "", "auto-setup: UDP fallback server host:port (default: port from the peer directory)")
 	cDesync := fs.Bool("desync", false, "auto-setup: enable nfqws desync")
 	cNfqws := fs.String("nfqws", platformDefaultDesyncBinary(), "auto-setup: path to the zapret binary")
+	cMode := fs.String("mode", setupModeStealth, "auto-setup: preset stealth|game")
 	cOut := fs.String("out", "./vibe-vpn-client", "auto-setup: output directory")
 	_ = fs.Parse(args)
 
 	if *cfgPath == "" {
 		// One-command mode: generate everything, then run.
-		generated, err := setupClientDir(*cOut, *cServer, *cPeer, *cRawServer, *cUDPServer, *cDesync, *cNfqws, nil)
+		generated, err := setupClientDir(*cOut, *cServer, *cPeer, *cRawServer, *cUDPServer, *cDesync, *cNfqws, nil, *cMode)
 		if err != nil {
 			return err
 		}

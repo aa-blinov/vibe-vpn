@@ -17,6 +17,27 @@ import (
 	"github.com/aa-blinov/vibe-vpn/internal/transport/tlsx"
 )
 
+// Setup presets. Stealth keeps the anti-fingerprinting defaults (padding, decoy
+// frames, jitter); game strips all added delay and picks UDP explicitly on the
+// client. Unknown modes are rejected instead of silently falling back.
+const (
+	setupModeStealth = "stealth"
+	setupModeGame    = "game"
+)
+
+func setupModeValue(mode []string) (string, error) {
+	m := setupModeStealth
+	if len(mode) > 0 && mode[0] != "" {
+		m = mode[0]
+	}
+	switch m {
+	case setupModeStealth, setupModeGame:
+		return m, nil
+	default:
+		return "", fmt.Errorf("setup: unknown mode %q (use game|stealth)", m)
+	}
+}
+
 // runSetup generates a complete working configuration directory for one role
 // and prints the start command. The server setup runs first; its output
 // directory (peer.txt, server.crt, server.pub) is the client's -peer input.
@@ -45,9 +66,10 @@ func setupServerCmd(args []string) error {
 	rawListen := fs.String("raw-listen", "", "also listen on this obfs4-style raw TCP port (e.g. 0.0.0.0:4444)")
 	subnet := fs.String("subnet", config.DefaultSubnet, "tunnel subnet")
 	iface := fs.String("interface", "vpn0", "server tun interface")
+	mode := fs.String("mode", setupModeStealth, "preset: stealth (shaping camouflage) or game (low latency, no shaping)")
 	_ = fs.Parse(args)
 
-	path, err := setupServerDir(*out, *domain, *tlsListen, *listen, *rawListen, *subnet, *iface)
+	path, err := setupServerDir(*out, *domain, *tlsListen, *listen, *rawListen, *subnet, *iface, *mode)
 	if err != nil {
 		return err
 	}
@@ -67,9 +89,10 @@ func setupClientCmd(args []string) error {
 	udpServer := fs.String("udp-server", "", "UDP fallback server host:port (default: port from the peer directory, else the -server port)")
 	desync := fs.Bool("desync", false, "enable nfqws desync")
 	desyncBin := fs.String("nfqws", platformDefaultDesyncBinary(), "path to the zapret binary (nfqws on Linux, winws2 on Windows)")
+	mode := fs.String("mode", setupModeStealth, "preset: stealth (shaping camouflage) or game (UDP, no shaping/delays)")
 	_ = fs.Parse(args)
 
-	path, err := setupClientDir(*out, *serverAddr, *peer, *rawServer, *udpServer, *desync, *desyncBin, nil)
+	path, err := setupClientDir(*out, *serverAddr, *peer, *rawServer, *udpServer, *desync, *desyncBin, nil, *mode)
 	if err != nil {
 		return err
 	}
@@ -80,9 +103,13 @@ func setupClientCmd(args []string) error {
 
 // setupServerDir generates server keys, a TLS certificate and server.yaml in
 // out, and returns the path to server.yaml.
-func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface string) (string, error) {
+func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface string, mode ...string) (string, error) {
 	if domain == "" {
 		return "", fmt.Errorf("-domain is required (DNS name or IP of the server)")
+	}
+	modeVal, err := setupModeValue(mode)
+	if err != nil {
+		return "", err
 	}
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		return "", err
@@ -118,6 +145,10 @@ func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface str
 			return "", err
 		}
 	}
+	shp := config.Shaping{}
+	if modeVal == setupModeStealth {
+		shp = config.Shaping{Padding: "bucket", Bucket: 128, DecoyIntervalS: 2}
+	}
 	srv := &config.Server{
 		Listen:            listen,
 		PrivateKey:        crypto.EncodeKey(kp.Private),
@@ -131,9 +162,9 @@ func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface str
 		Keepalive:         10, // fresh NAT state and fewer DPI idle-cuts than the 20s default
 		SessionTimeout:    config.DefaultSessionTimeout,
 		MaxSessions:       session.DefaultMaxSessions,
-		// Quality default: pad server->client bulk to fixed buckets and emit
-		// decoy frames when idle, so the flow resists passive fingerprinting.
-		Shaping: config.Shaping{Padding: "bucket", Bucket: 128, DecoyIntervalS: 2},
+		// Stealth: pad server->client bulk to fixed buckets and emit decoy
+		// frames when idle. Game: no added delay or shaping at all.
+		Shaping: shp,
 		Ctl:     filepath.Join(abs, "server.sock"),
 		TLS: &config.ServerTLS{
 			Listen: tlsListen,
@@ -155,12 +186,16 @@ func setupServerDir(out, domain, tlsListen, listen, rawListen, subnet, iface str
 // directory produced by the server setup, and returns the path to client.yaml.
 // A non-nil kp is used as-is (enroll generates the keypair first so it can
 // register the public key on the server); nil generates a fresh one.
-func setupClientDir(out, serverAddr, peer, rawServer, udpServer string, desync bool, nfqws string, kp *crypto.Keypair) (string, error) {
+func setupClientDir(out, serverAddr, peer, rawServer, udpServer string, desync bool, nfqws string, kp *crypto.Keypair, mode ...string) (string, error) {
 	if serverAddr == "" {
 		return "", fmt.Errorf("-server is required (host:port)")
 	}
 	if peer == "" {
 		return "", fmt.Errorf("-peer is required (the server setup directory)")
+	}
+	modeVal, err := setupModeValue(mode)
+	if err != nil {
+		return "", err
 	}
 	domain, pubKey, udpPort, err := readPeer(peer)
 	if err != nil {
@@ -194,14 +229,18 @@ func setupClientDir(out, serverAddr, peer, rawServer, udpServer string, desync b
 		KillSwitch:        true,
 		RekeyAfterPackets: 1 << 28,
 		RekeyAfterSeconds: 180, // fresh keys for DPI, without rekeying every 2 minutes
-		// Quality default: HTTPS-shaped packet sizes, cover traffic while idle
-		// and light timing jitter to resist passive fingerprinting.
+		// Stealth: HTTPS-shaped packet sizes, cover traffic while idle and
+		// light timing jitter. Game: explicit UDP, no padding/jitter/decoys.
 		Shaping: config.Shaping{Padding: "web", DecoyIntervalS: 2, JitterMaxMs: 20},
 		Ctl:     filepath.Join(abs, "client.sock"),
 		TLS: &config.ClientTLS{
 			ServerName: domain,
 			CA:         filepath.Join(peer, "server.crt"),
 		},
+	}
+	if modeVal == setupModeGame {
+		cli.Shaping = config.Shaping{}
+		cli.Transport = "udp"
 	}
 	if rawServer != "" {
 		cli.RawServer = rawServer
