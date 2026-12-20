@@ -29,8 +29,13 @@ mkdir -p "$OUT/aar" "$OUT/classes" "$OUT/gen" "$OUT/dex" "$OUT/lib"
 cd "$ROOT"
 
 # 1. Go session bridge -> AAR (arm64-v8a for phones, x86_64 for the emulator).
+# Android 15/16 devices with 16 KB pages (e.g. Honor Magic 8 Pro) reject
+# 4 KB-aligned native libraries; request 16 KB ELF segment alignment from the
+# NDK linker for both ABIs.
 echo "== gomobile bind =="
-gomobile bind -target=android/arm64,android/amd64 -androidapi 26 -javapkg=com.vibevpn -o "$OUT/vibe.aar" ./clients/android/mobile
+gomobile bind -target=android/arm64,android/amd64 -androidapi 26 -javapkg=com.vibevpn \
+    -ldflags "-extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384'" \
+    -o "$OUT/vibe.aar" ./clients/android/mobile
 unzip -q -o "$OUT/vibe.aar" -d "$OUT/aar"
 
 # 2. Compile and link Android resources + manifest.
@@ -64,9 +69,12 @@ find "$OUT/classes" -name '*.class' > "$OUT/classes.txt"
 cp "$OUT/base.apk" "$OUT/unsigned.apk"
 (cd "$OUT/dex" && zip -q -u "$OUT/unsigned.apk" classes.dex)
 cp -r "$OUT/aar/jni/." "$OUT/lib/"
-(cd "$OUT" && zip -q -r "$OUT/unsigned.apk" lib)
+# Native libraries are stored uncompressed for extractNativeLibs=false and
+# aligned to 16 KB pages below, matching Android 15/16's 16 KB page devices.
+(cd "$OUT" && zip -0 -q -r "$OUT/unsigned.apk" lib)
 
-"$ZIPALIGN" -f -p 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
+"$ZIPALIGN" -f -P 16 4 "$OUT/unsigned.apk" "$OUT/aligned.apk"
+"$ZIPALIGN" -c -P 16 4 "$OUT/aligned.apk"
 
 if [ ! -f "$OUT/debug.keystore" ]; then
     keytool -genkeypair -keystore "$OUT/debug.keystore" -storepass android -alias androiddebugkey \

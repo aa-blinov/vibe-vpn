@@ -187,7 +187,9 @@ Confirmed by the code:
   `addDisallowedApplication`. `clients/android/run-docker-test.sh` builds the
   APK and runs a headless x86_64 Android 11 emulator in Docker with KVM and a
   real in-container UDP server, verifying the handshake, server session
-  counters, `ping 10.77.0.1` through the VpnService and a graceful stop.
+  counters, `ping 10.77.0.1` through the VpnService and a graceful stop. The
+  v0.3.2 APK links 16 KB-aligned native libraries and packages them
+  uncompressed with `zipalign -P 16` for Android 15/16 16 KB-page devices.
 - A Docker recipe for the server and the client.
 
 Deliberately not true, and worth knowing before a change:

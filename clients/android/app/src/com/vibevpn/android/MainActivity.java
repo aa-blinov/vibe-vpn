@@ -355,7 +355,7 @@ public class MainActivity extends Activity {
         logCard.addView(logsView, matchWrap(10));
         root.addView(logCard, matchWrap(14));
 
-        TextView footer = text("vibe-vpn 0.3.1 · Android MVP", 10, FAINT, "sans-serif", Typeface.NORMAL);
+        TextView footer = text("vibe-vpn 0.3.2 · Android MVP", 10, FAINT, "sans-serif", Typeface.NORMAL);
         footer.setGravity(Gravity.CENTER);
         root.addView(footer, matchWrap(18));
 

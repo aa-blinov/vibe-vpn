@@ -4,7 +4,9 @@ Experimental Android MVP: a `VpnService` shell around the same Go session
 layer and transports as the desktop client. It is built and tested entirely
 inside Docker, including a headless x86_64 emulator with KVM. A debug-signed
 APK is attached to GitHub releases from v0.3.0 onwards
-(`vibe-vpn-v0.3.0-android-debug.apk`, `vibe-vpn-v0.3.1-android-debug.apk`).
+(`vibe-vpn-v0.3.2-android-debug.apk` is the current one, built with 16 KB
+page-aligned native libraries for Android 15/16 devices such as Honor Magic
+8 Pro).
 Install it via sideload after allowing unknown sources, then scan the config
 QR with the in-app «Сканировать QR» button (or paste the YAML / pick a YAML or
 QR image with «Файл / QR») and press «Подключить». The UI uses the
@@ -16,7 +18,7 @@ speech-diary night/paper/ember/sage palette of the desktop dashboard.
 | --- | --- |
 | `mobile/session.go` | gomobile-bind library: `describeConfig`, `start`, `Session.status/logs/stop`. Loads client YAML, wraps the `VpnService` TUN fd as a `tun.Device`, dials through `internal/clientdial`, runs `session.NewClient`. |
 | `app/` | Java `MainActivity` + `TunnelService` + `ScanActivity` (no AndroidX/Gradle): speech-diary night/paper/ember/sage UI, YAML editor, camera QR scanner (`app/libs/core-3.5.3.jar`, ZXing Core Apache-2.0), YAML/QR image file import, connect/disconnect, live status/logs, foreground notification. |
-| `build-apk.sh` | Builds the AAR with `gomobile bind`, compiles resources with `aapt2`, packages/dex/signs the debug APK without Gradle. |
+| `build-apk.sh` | Builds the AAR with `gomobile bind` (16 KB ELF segment alignment for Android 15/16 devices), compiles resources with `aapt2`, packages/dex/signs the debug APK without Gradle; native libraries are stored uncompressed and `zipalign -P 16` aligned. |
 | `test-in-docker.sh` | Boots the emulator, starts a real `vibe-vpn server` in the container, installs the APK, starts the VPN via `adb`, waits for the handshake and checks `ping` through the tunnel. |
 | `run-docker-test.sh` | Host wrapper that builds the image/APK and runs the emulator test. |
 | `Dockerfile` | Go 1.26 + gomobile, Android SDK/NDK (platform 35, build-tools 35, NDK r27), emulator and `system-images;android-30;default;x86_64`. |

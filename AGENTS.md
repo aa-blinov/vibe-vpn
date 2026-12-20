@@ -75,6 +75,14 @@ container). The fuzz targets CI runs are `FuzzSealOpen` in
   local test server, `/dev/net/tun` + `--privileged`. On WSL with a <1500 MTU
   tunnel, clamp TCP MSS (see `clients/android/README.md`) if package downloads
   stall.
+- **Android native libraries must stay 16 KB page-aligned.** Android 15/16
+  devices with 16 KB pages (Honor Magic 8 Pro, newer flagships) reject 4 KB
+  ELF-aligned `.so` files with “app not installed”. `build-apk.sh` passes
+  `-ldflags "-extldflags '-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384'"`
+  to `gomobile bind`, stores `lib/*.so` uncompressed (`zip -0`, manifest
+  `extractNativeLibs="false"`) and uses `zipalign -f -P 16 4`; check with
+  `llvm-readelf -l` (LOAD align `0x4000`) and `zipalign -c -P 16 4`. Do not
+  switch back to `zip -r` or `zipalign -p 4`.
 - **The Android UI/scanner uses ZXing Core only.** `clients/android/app/libs/core-3.5.3.jar`
   (Apache-2.0) is committed so the APK builds offline with javac+d8; do not add
   AndroidX or Gradle. `ScanActivity` uses the platform `Camera` API and decodes

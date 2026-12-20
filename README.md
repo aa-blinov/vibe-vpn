@@ -190,7 +190,8 @@ same session layer and the same three carriers.
   `clients/android/run-docker-test.sh` builds the APK and runs it in a
   headless x86_64 emulator inside Docker against a real server in the same
   container, checking the handshake, the server's session list, ping through
-  the tunnel and a graceful stop.
+  the tunnel and a graceful stop. APKs from v0.3.2 use 16 KB-page-aligned
+  native libraries for Android 15/16 devices such as Honor Magic 8 Pro.
 
 ## How it works
 

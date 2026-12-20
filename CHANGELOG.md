@@ -15,6 +15,14 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
+- Android APK v0.3.2 now targets 16 KB page-size devices (Android 15/16
+  flagships such as Honor Magic 8 Pro): `gomobile bind` links the arm64 and
+  x86_64 Go libraries with `-Wl,-z,max-page-size=16384`/`common-page-size=16384`
+  (ELF LOAD align `0x4000`), native libs are stored uncompressed with
+  `extractNativeLibs=false`, and the APK is aligned with `zipalign -P 16 4`.
+  Without this, 16 KB-page devices reject the APK with a generic “app not
+  installed” error. Verified in the Docker emulator (handshake, ping, graceful
+  stop still pass with uncompressed 16 KB-aligned libs).
 - Android UI v0.3.1: the app uses the speech-diary night/paper/ember/sage
   palette (hero connection card with traffic/ping tiles, profile and log
   cards); «Сканировать QR» opens a camera QR scanner and «Файл / QR» imports a
