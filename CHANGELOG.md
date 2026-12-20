@@ -15,6 +15,22 @@ All notable changes to vibe-vpn. Versions are ordered newest first.
 
 ### Added
 
+- Android app v0.3.4: UI/UX cleanup for a simple app feel — new portal-mark
+  adaptive launcher icon (night radial background, sage/cream layered arch and
+  ember core; monochrome notification icon), portal mark only in the status
+  card (no duplicated header icon); vector icons (power, QR, file, edit,
+  arrows, ping, log) replace text bullets;
+  friendly state wording («Защищено» / «Не подключено»); one primary
+  Connect/Disconnect button; collapsible manual YAML editor and session log
+  (hidden by default); friendly validation errors without raw Go exceptions.
+  Multiple servers: profiles are stored in SharedPreferences, scanning a QR
+  adds or selects a profile (derived from the server address, deduplicated),
+  «Профили» opens a chooser with delete-current, switching disconnects-proof
+  (blocked while VPN is active), and the active profile is mirrored to
+  `files/client.yaml`. Fresh installs start with no fake template profile.
+  Verified in the Docker emulator: main tunnel test, single-profile QR decode,
+  and a two-QR profile switch test (two profiles persisted, active index
+  switches, re-scanning the first selects it without duplicating).
 - Android app v0.3.3: handle Android 15/16 edge-to-edge system bar insets
   in MainActivity and ScanActivity (content no longer overlaps the status or
   navigation bars); request camera permission on the main screen before

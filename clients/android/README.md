@@ -17,7 +17,7 @@ speech-diary night/paper/ember/sage palette of the desktop dashboard.
 | Path | What it is |
 | --- | --- |
 | `mobile/session.go` | gomobile-bind library: `describeConfig`, `start`, `Session.status/logs/stop`. Loads client YAML, wraps the `VpnService` TUN fd as a `tun.Device`, dials through `internal/clientdial`, runs `session.NewClient`. |
-| `app/` | Java `MainActivity` + `TunnelService` + `ScanActivity` (no AndroidX/Gradle): speech-diary night/paper/ember/sage UI, YAML editor, camera QR scanner (`app/libs/core-3.5.3.jar`, ZXing Core Apache-2.0), YAML/QR image file import, connect/disconnect, live status/logs, foreground notification. |
+| `app/` | Java `MainActivity` + `TunnelService` + `ScanActivity` (no AndroidX/Gradle): speech-diary night/paper/ember/sage UI with a custom portal-mark adaptive launcher icon, vector icons, one Connect/Disconnect button, multiple server profiles, YAML editor, camera QR scanner (`app/libs/core-3.5.3.jar`, ZXing Core Apache-2.0), YAML/QR image file import, live status/logs and foreground notification. |
 | `build-apk.sh` | Builds the AAR with `gomobile bind` (16 KB ELF segment alignment for Android 15/16 devices), compiles resources with `aapt2`, packages/dex/signs the debug APK without Gradle; native libraries are stored uncompressed and `zipalign -P 16` aligned. |
 | `test-in-docker.sh` | Boots the emulator, starts a real `vibe-vpn server` in the container, installs the APK, starts the VPN via `adb`, waits for the handshake and checks `ping` through the tunnel. |
 | `run-docker-test.sh` | Host wrapper that builds the image/APK and runs the emulator test. |
@@ -101,7 +101,13 @@ client:
 ```
 
 The app reads the YAML from its internal `files/client.yaml` or the editor on
-the screen. «Сканировать QR» asks for camera permission on the main screen,
+the screen. Profiles are saved as a list (SharedPreferences JSON) so several
+servers can be kept: scanning a QR or importing a file adds a profile named by
+its server address (or selects the existing identical one), «Профили» lets
+the operator switch the active server or delete the current profile (blocked
+while the VPN is active), and the active profile is copied to
+`files/client.yaml` for the daemon. Fresh installs show no fake profile until
+a QR/file/manual profile is added. «Сканировать QR» asks for camera permission on the main screen,
 then opens the scanner (ZXing Core) with a preview fitted to the camera aspect
 ratio; only QR text containing a `client:` config with a private key is
 accepted, other QR codes are ignored with a hint. «Файл / QR» uses the system

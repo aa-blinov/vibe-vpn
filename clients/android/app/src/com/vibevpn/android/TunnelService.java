@@ -232,7 +232,7 @@ public class TunnelService extends VpnService {
         Notification.Builder b = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("vibe-vpn")
                 .setContentText(text)
-                .setSmallIcon(R.drawable.ic_vpn)
+                .setSmallIcon(R.drawable.ic_notification)
                 .setOngoing(true)
                 .setContentIntent(pi);
         return b.build();

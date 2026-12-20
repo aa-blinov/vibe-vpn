@@ -3,12 +3,14 @@ package com.vibevpn.android;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.net.VpnService;
@@ -25,6 +27,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -37,6 +41,7 @@ import com.google.zxing.Result;
 import com.google.zxing.common.HybridBinarizer;
 import com.vibevpn.mobile.Mobile;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
@@ -44,13 +49,18 @@ import java.io.File;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Android client UI in the speech-diary night/paper/ember/sage palette of the
- * desktop dashboard. The layout is built in code so the APK needs no
- * AndroidX/Gradle dependencies. Config can be pasted, scanned from a QR code
- * with the camera, or imported from a YAML/QR image file.
+ * Android client UI in the speech-diary night/paper/ember/sage palette.
+ * Simple, non-technical layout with vector icons: connection hero, traffic
+ * tiles, one primary Connect/Disconnect button, profile management for
+ * multiple servers (QR scanner / YAML or QR file import / manual editor),
+ * collapsible advanced editor and session log.
  */
 public class MainActivity extends Activity {
     private static final String TAG = "VibeVpn";
@@ -60,6 +70,9 @@ public class MainActivity extends Activity {
     private static final int REQ_CAMERA = 1004;
     private static final String PREFS = "vibe";
     private static final String PREF_CONFIG = "client_yaml";
+    private static final String PREF_PROFILES = "profiles";
+    private static final String PREF_ACTIVE = "active_profile";
+    private static final String PREF_LOGS = "show_logs";
 
     private static final int NIGHT = 0xFF070A0E;
     private static final int SURFACE = 0xFF0C1116;
@@ -83,26 +96,31 @@ public class MainActivity extends Activity {
             "  private_key: <base64 private key>\n" +
             "  server_public_key: <base64 server public key>\n" +
             "  client_ip: 10.77.0.2\n" +
-            "  mtu: 1280\n" +
-            "  keepalive_interval: 10\n" +
-            "  session_timeout: 300\n" +
-            "  setup_routing: false\n" +
-            "  setup_dns: false\n" +
-            "  shaping:\n" +
-            "    padding: none\n";
+            "  mtu: 1280\n";
 
     private EditText configEditor;
     private EditText passphraseEditor;
-    private TextView stateDot;
+    private ImageView shieldIcon;
     private TextView stateText;
     private TextView detailText;
     private TextView hintText;
     private TextView rxValue;
     private TextView txValue;
     private TextView rttValue;
+    private TextView toggleBtn;
+    private TextView profileNameView;
     private TextView logsView;
-    private TextView connectBtn;
-    private TextView disconnectBtn;
+    private TextView logsToggle;
+    private TextView manualBtn;
+    private LinearLayout advancedPanel;
+
+    private JSONArray profiles;
+    private int activeProfile;
+    private String localError = "";
+    private boolean logsExpanded;
+    private boolean advancedExpanded;
+
+    private static final Pattern SERVER_RE = Pattern.compile("(?m)^\\s*server:\\s*\"?([^\"\\s#]+)");
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable poll = new Runnable() {
@@ -119,8 +137,6 @@ public class MainActivity extends Activity {
         Window w = getWindow();
         w.getDecorView();
         if (Build.VERSION.SDK_INT >= 30) {
-            // Android 15/16 enforces edge-to-edge for targetSdk 35: draw behind
-            // the bars but pad content via the WindowInsets listener below.
             w.setDecorFitsSystemWindows(false);
             WindowInsetsController c = w.getInsetsController();
             if (c != null) {
@@ -133,7 +149,9 @@ public class MainActivity extends Activity {
             w.setNavigationBarColor(NIGHT);
         }
         buildUi();
-        loadConfig();
+        loadProfiles();
+        logsExpanded = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_LOGS, false);
+        applyLogsVisibility();
         if (getIntent() != null && getIntent().getBooleanExtra("autostart", false)) {
             handler.postDelayed(new Runnable() {
                 @Override
@@ -150,17 +168,26 @@ public class MainActivity extends Activity {
                 }
             }, 300);
         }
-        if (getIntent() != null && getIntent().getStringExtra("import_qr_path") != null) {
-            try {
-                File qr = new File(getIntent().getStringExtra("import_qr_path"));
-                byte[] data = Files.readAllBytes(qr.toPath());
-                importBytes(data);
-                Log.i(TAG, "QR import ok (" + data.length + " bytes)");
-            } catch (Throwable t) {
-                Log.w(TAG, "QR import failed: " + t);
-            }
-        }
+        handleImportQrPath(getIntent());
         handler.post(poll);
+    }
+
+    private void handleImportQrPath(Intent intent) {
+        if (intent == null) {
+            return;
+        }
+        String path = intent.getStringExtra("import_qr_path");
+        if (path == null) {
+            return;
+        }
+        try {
+            File qr = new File(path);
+            byte[] data = Files.readAllBytes(qr.toPath());
+            importBytes(data);
+            Log.i(TAG, "QR import ok (" + data.length + " bytes)");
+        } catch (Throwable t) {
+            Log.w(TAG, "QR import failed: " + t);
+        }
     }
 
     private int dp(int v) {
@@ -171,6 +198,16 @@ public class MainActivity extends Activity {
         GradientDrawable g = new GradientDrawable();
         g.setColor(fill);
         g.setCornerRadius(dp(radiusDp));
+        if (stroke != 0) {
+            g.setStroke(dp(1), stroke);
+        }
+        return g;
+    }
+
+    private GradientDrawable circle(int fill, int stroke) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(fill);
         if (stroke != 0) {
             g.setStroke(dp(1), stroke);
         }
@@ -188,20 +225,31 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    private TextView button(String label, int fill, int stroke, int textColor) {
-        TextView b = text(label, 14, textColor, "sans-serif-medium", Typeface.NORMAL);
+    private void setIcon(TextView tv, int resId, int color, int sizeDp) {
+        Drawable d = getResources().getDrawable(resId, getTheme()).mutate();
+        d.setTint(color);
+        d.setBounds(0, 0, dp(sizeDp), dp(sizeDp));
+        tv.setCompoundDrawables(d, null, null, null);
+        tv.setCompoundDrawablePadding(dp(8));
+    }
+
+    private TextView button(String label, int fill, int stroke, int textColor, int iconRes) {
+        TextView b = text(label, 13.5f, textColor, "sans-serif-medium", Typeface.NORMAL);
         b.setGravity(Gravity.CENTER);
         b.setBackground(rounded(fill, 12, stroke));
         b.setPadding(dp(12), dp(12), dp(12), dp(12));
         b.setClickable(true);
         b.setFocusable(true);
+        if (iconRes != 0) {
+            setIcon(b, iconRes, textColor, 18);
+        }
         return b;
     }
 
     private LinearLayout card() {
         LinearLayout c = new LinearLayout(this);
         c.setOrientation(LinearLayout.VERTICAL);
-        c.setBackground(rounded(SURFACE, 18, LINE));
+        c.setBackground(rounded(SURFACE, 20, LINE));
         c.setPadding(dp(16), dp(16), dp(16), dp(16));
         return c;
     }
@@ -210,6 +258,12 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(topMargin);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams weightWrap(int leftMargin) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        lp.leftMargin = dp(leftMargin);
         return lp;
     }
 
@@ -235,115 +289,123 @@ public class MainActivity extends Activity {
         root.setPadding(dp(16), dp(18), dp(16), dp(28));
         scroll.addView(root);
 
-        // Header
+        // Header (text only: the portal mark lives in the status card/app icon,
+        // so the shield/brand icon is not duplicated on the same screen)
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout brandCol = new LinearLayout(this);
         brandCol.setOrientation(LinearLayout.VERTICAL);
-        TextView brand = text("vibe-vpn", 28, PAPER, "serif", Typeface.BOLD);
-        brandCol.addView(brand);
-        TextView sub = text("ТУННЕЛЬ · ANDROID", 10, MUTED, "sans-serif", Typeface.NORMAL);
-        sub.setLetterSpacing(0.14f);
-        brandCol.addView(sub);
+        brandCol.addView(text("vibe-vpn", 28, PAPER, "serif", Typeface.BOLD));
+        brandCol.addView(text("VPN для Android", 11.5f, MUTED, "sans-serif", Typeface.NORMAL));
         header.addView(brandCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        TextView badge = text("MVP", 10, SAGE_HI, "sans-serif-medium", Typeface.NORMAL);
-        badge.setLetterSpacing(0.12f);
-        badge.setBackground(rounded(RAISED, 20, LINE));
-        badge.setPadding(dp(10), dp(6), dp(10), dp(6));
-        header.addView(badge);
         root.addView(header, matchWrap(0));
 
         // Connection card
         LinearLayout hero = card();
-        LinearLayout stateRow = new LinearLayout(this);
-        stateRow.setOrientation(LinearLayout.HORIZONTAL);
-        stateRow.setGravity(Gravity.CENTER_VERTICAL);
-        stateDot = text("●", 14, EMBER, "sans-serif", Typeface.NORMAL);
-        stateRow.addView(stateDot);
-        stateText = text("Отключено", 24, PAPER, "serif", Typeface.BOLD);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        stLp.leftMargin = dp(8);
-        stateRow.addView(stateText, stLp);
-        hero.addView(stateRow);
-
-        detailText = text("VPN-туннель не запущен", 12.5f, MUTED, "sans-serif", Typeface.NORMAL);
-        hero.addView(detailText, matchWrap(4));
+        LinearLayout heroTop = new LinearLayout(this);
+        heroTop.setOrientation(LinearLayout.HORIZONTAL);
+        heroTop.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout shieldWrap = new FrameLayout(this);
+        shieldWrap.setBackground(circle(RAISED, LINE));
+        shieldIcon = new ImageView(this);
+        shieldIcon.setImageResource(R.drawable.ic_portal);
+        shieldIcon.setColorFilter(MUTED);
+        FrameLayout.LayoutParams shLp = new FrameLayout.LayoutParams(dp(30), dp(30));
+        shLp.gravity = Gravity.CENTER;
+        shieldWrap.addView(shieldIcon, shLp);
+        heroTop.addView(shieldWrap, new LinearLayout.LayoutParams(dp(58), dp(58)));
+        LinearLayout stateCol = new LinearLayout(this);
+        stateCol.setOrientation(LinearLayout.VERTICAL);
+        stateCol.setPadding(dp(14), 0, 0, 0);
+        stateText = text("Не подключено", 23, PAPER, "serif", Typeface.BOLD);
+        stateCol.addView(stateText);
+        detailText = text("VPN выключен", 12.5f, MUTED, "sans-serif", Typeface.NORMAL);
+        stateCol.addView(detailText, matchWrap(2));
+        heroTop.addView(stateCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        hero.addView(heroTop);
 
         LinearLayout metrics = new LinearLayout(this);
         metrics.setOrientation(LinearLayout.HORIZONTAL);
-        rxValue = addMetric(metrics, "ПРИНЯТО", "0 Б", 0);
-        txValue = addMetric(metrics, "ОТДАНО", "0 Б", dp(8));
-        rttValue = addMetric(metrics, "ПИНГ", "—", dp(8));
-        hero.addView(metrics, matchWrap(14));
+        rxValue = addMetric(metrics, "Принято", R.drawable.ic_download, 0);
+        txValue = addMetric(metrics, "Отдано", R.drawable.ic_upload, dp(8));
+        rttValue = addMetric(metrics, "Отклик", R.drawable.ic_ping, dp(8));
+        hero.addView(metrics, matchWrap(16));
 
-        LinearLayout actions = new LinearLayout(this);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        connectBtn = button("Подключить", SAGE, 0, INK);
-        connectBtn.setOnClickListener(new View.OnClickListener() {
+        toggleBtn = button("Подключить", SAGE, 0, INK, R.drawable.ic_power);
+        toggleBtn.setTextSize(15);
+        toggleBtn.setPadding(dp(14), dp(14), dp(14), dp(14));
+        toggleBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                connect();
+                if (TunnelService.isActive()) {
+                    disconnect();
+                } else {
+                    connect();
+                }
             }
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        actions.addView(connectBtn, lp);
-        disconnectBtn = button("Отключить", RAISED, LINE, PAPER);
-        disconnectBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                disconnect();
-            }
-        });
-        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp2.leftMargin = dp(10);
-        actions.addView(disconnectBtn, lp2);
-        hero.addView(actions, matchWrap(14));
+        hero.addView(toggleBtn, matchWrap(14));
 
-        hintText = text("При первом подключении Android спросит разрешение VPN.", 11.5f, FAINT, "sans-serif", Typeface.NORMAL);
+        hintText = text("Нажмите «Подключить», чтобы включить VPN", 11.5f, FAINT, "sans-serif", Typeface.NORMAL);
+        hintText.setGravity(Gravity.CENTER);
         hero.addView(hintText, matchWrap(10));
-        root.addView(hero, matchWrap(16));
+        root.addView(hero, matchWrap(18));
 
         // Profile card
         LinearLayout profile = card();
-        LinearLayout profileHead = new LinearLayout(this);
-        profileHead.setOrientation(LinearLayout.HORIZONTAL);
-        profileHead.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.addView(text("Профиль", 18, PAPER, "serif", Typeface.BOLD));
-        titleCol.addView(text("client.yaml · ключи, сервер, адрес в туннеле", 11, MUTED, "sans-serif", Typeface.NORMAL));
-        profileHead.addView(titleCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        profile.addView(profileHead);
+        profile.addView(text("Профиль", 18, PAPER, "serif", Typeface.BOLD));
+        profileNameView = text("Сервер не выбран", 12.5f, MUTED, "sans-serif", Typeface.NORMAL);
+        profileNameView.setSingleLine(true);
+        profile.addView(profileNameView, matchWrap(3));
 
-        LinearLayout importRow = new LinearLayout(this);
-        importRow.setOrientation(LinearLayout.HORIZONTAL);
-        TextView scanBtn = button("Сканировать QR", RAISED, SAGE, SAGE_HI);
-        scanBtn.setTextSize(12.5f);
-        scanBtn.setPadding(dp(6), dp(11), dp(6), dp(11));
+        TextView scanBtn = button("Сканировать QR", RAISED, SAGE, SAGE_HI, R.drawable.ic_qr);
+        scanBtn.setPadding(dp(12), dp(13), dp(12), dp(13));
         scanBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 scanQr();
             }
         });
-        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        importRow.addView(scanBtn, ilp);
-        TextView fileBtn = button("Файл / QR", RAISED, LINE, PAPER_2);
-        fileBtn.setTextSize(12.5f);
-        fileBtn.setPadding(dp(6), dp(11), dp(6), dp(11));
+        profile.addView(scanBtn, matchWrap(14));
+
+        LinearLayout importRow = new LinearLayout(this);
+        importRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView fileBtn = button("Файл", RAISED, LINE, PAPER_2, R.drawable.ic_file);
+        fileBtn.setPadding(dp(8), dp(11), dp(8), dp(11));
         fileBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 pickFile();
             }
         });
-        LinearLayout.LayoutParams ilp2 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        ilp2.leftMargin = dp(10);
-        importRow.addView(fileBtn, ilp2);
-        profile.addView(importRow, matchWrap(12));
+        importRow.addView(fileBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        TextView profilesBtn = button("Профили", RAISED, LINE, PAPER_2, R.drawable.ic_log);
+        profilesBtn.setPadding(dp(8), dp(11), dp(8), dp(11));
+        profilesBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showProfilesDialog();
+            }
+        });
+        importRow.addView(profilesBtn, weightWrap(10));
+        profile.addView(importRow, matchWrap(10));
 
+        manualBtn = button("Изменить вручную", RAISED, LINE, MUTED, R.drawable.ic_edit);
+        manualBtn.setTextSize(12.5f);
+        manualBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
+        manualBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                advancedExpanded = !advancedExpanded;
+                applyAdvancedVisibility();
+            }
+        });
+        profile.addView(manualBtn, matchWrap(10));
+
+        advancedPanel = new LinearLayout(this);
+        advancedPanel.setOrientation(LinearLayout.VERTICAL);
+        advancedPanel.setVisibility(View.GONE);
         passphraseEditor = new EditText(this);
         passphraseEditor.setHint("Пароль ключа (если нужен)");
         passphraseEditor.setHintTextColor(FAINT);
@@ -352,10 +414,7 @@ public class MainActivity extends Activity {
         passphraseEditor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         passphraseEditor.setBackground(rounded(NIGHT, 12, LINE));
         passphraseEditor.setPadding(dp(12), dp(10), dp(12), dp(10));
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        plp.topMargin = dp(10);
-        profile.addView(passphraseEditor, plp);
+        advancedPanel.addView(passphraseEditor, matchWrap(10));
 
         configEditor = new EditText(this);
         configEditor.setTypeface(Typeface.MONOSPACE);
@@ -370,66 +429,89 @@ public class MainActivity extends Activity {
         configEditor.setMinLines(10);
         configEditor.setHorizontallyScrolling(true);
         configEditor.setGravity(Gravity.TOP | Gravity.START);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        clp.topMargin = dp(10);
-        profile.addView(configEditor, clp);
-
-        TextView configHint = text("client_ip обязателен: Android добавляет адрес и маршруты до рукопожатия. Приватный ключ хранится только в приватной памяти приложения.", 11, FAINT, "sans-serif", Typeface.NORMAL);
+        advancedPanel.addView(configEditor, matchWrap(10));
+        TextView configHint = text("Обычно менять ничего не нужно. Для Android в профиле должен быть адрес туннеля (client_ip). Ключ хранится только в приватной памяти приложения.", 11, FAINT, "sans-serif", Typeface.NORMAL);
         configHint.setLineSpacing(0, 1.15f);
-        profile.addView(configHint, matchWrap(8));
+        advancedPanel.addView(configHint, matchWrap(8));
+        profile.addView(advancedPanel);
         root.addView(profile, matchWrap(14));
 
-        // Logs card
+        // Logs card (collapsed by default)
         LinearLayout logCard = card();
-        logCard.addView(text("Журнал сессии", 18, PAPER, "serif", Typeface.BOLD));
+        LinearLayout logHead = new LinearLayout(this);
+        logHead.setOrientation(LinearLayout.HORIZONTAL);
+        logHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView logTitle = text("Журнал", 17, PAPER, "serif", Typeface.BOLD);
+        setIcon(logTitle, R.drawable.ic_log, MUTED, 18);
+        logHead.addView(logTitle, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        logsToggle = button("Показать", RAISED, LINE, MUTED, 0);
+        logsToggle.setTextSize(12);
+        logsToggle.setPadding(dp(12), dp(8), dp(12), dp(8));
+        logsToggle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                logsExpanded = !logsExpanded;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_LOGS, logsExpanded).apply();
+                applyLogsVisibility();
+            }
+        });
+        logHead.addView(logsToggle);
+        logCard.addView(logHead);
         logsView = text("Событий пока нет.", 10, MUTED, "monospace", Typeface.NORMAL);
         logsView.setTextIsSelectable(true);
         logsView.setLineSpacing(0, 1.15f);
+        logsView.setVisibility(View.GONE);
         logCard.addView(logsView, matchWrap(10));
         root.addView(logCard, matchWrap(14));
 
-        TextView footer = text("vibe-vpn 0.3.3 · Android MVP", 10, FAINT, "sans-serif", Typeface.NORMAL);
+        TextView footer = text("vibe-vpn 0.3.4 · Android", 10, FAINT, "sans-serif", Typeface.NORMAL);
         footer.setGravity(Gravity.CENTER);
         root.addView(footer, matchWrap(18));
 
         setContentView(scroll);
     }
 
-    private TextView addMetric(LinearLayout parent, String label, String value, int leftMargin) {
+    private TextView addMetric(LinearLayout parent, String label, int iconRes, int leftMargin) {
         LinearLayout tile = new LinearLayout(this);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setBackground(rounded(NIGHT, 12, LINE));
-        tile.setPadding(dp(10), dp(9), dp(10), dp(9));
-        TextView l = text(label, 9.5f, MUTED, "sans-serif-medium", Typeface.NORMAL);
-        l.setLetterSpacing(0.08f);
+        tile.setPadding(dp(8), dp(9), dp(8), dp(9));
+        TextView l = text(label, 10.5f, MUTED, "sans-serif", Typeface.NORMAL);
+        setIcon(l, iconRes, MUTED, 14);
+        l.setCompoundDrawablePadding(dp(5));
+        l.setSingleLine(true);
         tile.addView(l);
-        TextView v = text(value, 16, PAPER, "sans-serif-medium", Typeface.NORMAL);
-        tile.addView(v, matchWrap(2));
+        TextView v = text("0 Б", 16, PAPER, "sans-serif-medium", Typeface.NORMAL);
+        tile.addView(v, matchWrap(4));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
         lp.leftMargin = leftMargin;
         parent.addView(tile, lp);
         return v;
     }
 
-    private void loadConfig() {
-        String yaml = null;
+    private void applyAdvancedVisibility() {
+        advancedPanel.setVisibility(advancedExpanded ? View.VISIBLE : View.GONE);
+        manualBtn.setText(advancedExpanded ? "Скрыть редактор" : "Изменить вручную");
+    }
+
+    private void applyLogsVisibility() {
+        logsView.setVisibility(logsExpanded ? View.VISIBLE : View.GONE);
+        logsToggle.setText(logsExpanded ? "Скрыть" : "Показать");
+    }
+
+    private String readClientFile() {
         File f = new File(getFilesDir(), "client.yaml");
         if (f.exists()) {
             try {
-                yaml = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+                return new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
             } catch (Throwable t) {
                 Log.w(TAG, "read config: " + t);
             }
         }
-        if (yaml == null || yaml.trim().isEmpty()) {
-            SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
-            yaml = sp.getString(PREF_CONFIG, TEMPLATE);
-        }
-        configEditor.setText(yaml);
+        return null;
     }
 
-    private void saveConfig(String yaml) {
+    private void syncClientFile(String yaml) {
         try {
             File f = new File(getFilesDir(), "client.yaml");
             Files.write(f.toPath(), yaml.getBytes(StandardCharsets.UTF_8));
@@ -443,20 +525,167 @@ public class MainActivity extends Activity {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_CONFIG, yaml).apply();
     }
 
+    private String profileNameFromYaml(String yaml) {
+        if (yaml != null) {
+            Matcher m = SERVER_RE.matcher(yaml);
+            if (m.find()) {
+                return m.group(1);
+            }
+        }
+        return "Профиль " + (profiles == null ? 1 : profiles.length() + 1);
+    }
+
+    private String uniqueProfileName(String base, int ignoreIndex) {
+        String candidate = base;
+        int n = 2;
+        while (true) {
+            boolean taken = false;
+            for (int i = 0; i < profiles.length(); i++) {
+                if (i == ignoreIndex) {
+                    continue;
+                }
+                JSONObject o = profiles.optJSONObject(i);
+                if (o != null && candidate.equals(o.optString("name", ""))) {
+                    taken = true;
+                    break;
+                }
+            }
+            if (!taken) {
+                return candidate;
+            }
+            candidate = base + " (" + n + ")";
+            n++;
+        }
+    }
+
+    private int findProfileByYaml(String yaml) {
+        String clean = yaml == null ? "" : yaml.trim();
+        for (int i = 0; i < profiles.length(); i++) {
+            JSONObject o = profiles.optJSONObject(i);
+            if (o != null && clean.equals(o.optString("yaml", "").trim())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void loadProfiles() {
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        profiles = new JSONArray();
+        String raw = sp.getString(PREF_PROFILES, "");
+        if (!raw.isEmpty()) {
+            try {
+                profiles = new JSONArray(raw);
+            } catch (Throwable t) {
+                Log.w(TAG, "profiles json: " + t);
+                profiles = new JSONArray();
+            }
+        }
+        if (profiles.length() == 0) {
+            String yaml = readClientFile();
+            if (yaml != null && !yaml.trim().isEmpty()) {
+                try {
+                    JSONObject p = new JSONObject();
+                    p.put("name", profileNameFromYaml(yaml));
+                    p.put("yaml", yaml);
+                    profiles.put(p);
+                    activeProfile = 0;
+                    persistProfiles();
+                } catch (Throwable t) {
+                    Log.w(TAG, "add initial profile: " + t);
+                    activeProfile = -1;
+                }
+            } else {
+                activeProfile = -1;
+            }
+        } else {
+            activeProfile = sp.getInt(PREF_ACTIVE, 0);
+            if (activeProfile < 0 || activeProfile >= profiles.length()) {
+                activeProfile = 0;
+            }
+        }
+        if (activeProfile >= 0 && activeProfile < profiles.length()) {
+            String yaml = activeYaml();
+            configEditor.setText(yaml);
+            syncClientFile(yaml);
+        } else {
+            activeProfile = -1;
+            configEditor.setText(TEMPLATE);
+        }
+        updateProfileSummary();
+    }
+
+    private String activeYaml() {
+        if (profiles == null || profiles.length() == 0 || activeProfile < 0 || activeProfile >= profiles.length()) {
+            return TEMPLATE;
+        }
+        JSONObject o = profiles.optJSONObject(activeProfile);
+        return o == null ? TEMPLATE : o.optString("yaml", TEMPLATE);
+    }
+
+    private String activeProfileName() {
+        if (profiles == null || profiles.length() == 0 || activeProfile < 0 || activeProfile >= profiles.length()) {
+            return "";
+        }
+        JSONObject o = profiles.optJSONObject(activeProfile);
+        return o == null ? "Профиль" : o.optString("name", "Профиль");
+    }
+
+    private void persistProfiles() {
+        SharedPreferences.Editor e = getSharedPreferences(PREFS, MODE_PRIVATE).edit();
+        e.putString(PREF_PROFILES, profiles == null ? "[]" : profiles.toString());
+        e.putInt(PREF_ACTIVE, activeProfile);
+        e.apply();
+        updateProfileSummary();
+    }
+
+    private void updateProfileSummary() {
+        if (profileNameView != null) {
+            String name = activeProfileName();
+            profileNameView.setText(name.isEmpty() ? "Сервер не выбран — отсканируйте QR-код" : "Сервер: " + name);
+        }
+    }
+
+    // Keeps the old save hook: writes the active profile and client.yaml.
+    private void saveConfig(String yaml) {
+        syncClientFile(yaml);
+        if (profiles != null) {
+            try {
+                JSONObject p = null;
+                if (activeProfile >= 0 && activeProfile < profiles.length()) {
+                    p = profiles.optJSONObject(activeProfile);
+                }
+                if (p == null) {
+                    p = new JSONObject();
+                    profiles.put(p);
+                    activeProfile = profiles.length() - 1;
+                }
+                p.put("yaml", yaml);
+                p.put("name", uniqueProfileName(profileNameFromYaml(yaml), activeProfile));
+                persistProfiles();
+            } catch (Throwable t) {
+                Log.w(TAG, "save profile: " + t);
+            }
+        }
+    }
+
     private String friendlyConfigError(String msg) {
         if (msg == null) {
             msg = "";
         }
         if (msg.contains("yaml:") || msg.contains("cannot unmarshal") || msg.contains("config: file must contain")) {
-            return "В профиле не YAML-конфиг vibe-vpn: вставьте файл android-client.yaml или отсканируйте правильный QR (текст должен начинаться с client:).";
+            return "Это не похоже на профиль vibe-vpn. Отсканируйте QR-код или выберите файл android-client.yaml.";
         }
         if (msg.contains("client_ip")) {
-            return "В конфиге нет корректного client_ip — для Android он обязателен.";
+            return "В профиле не указан адрес туннеля (client_ip).";
         }
         if (msg.contains("private_key")) {
-            return "В конфиге нет приватного ключа (private_key).";
+            return "В профиле нет ключа доступа.";
         }
-        return "Конфиг не подходит: " + msg;
+        if (msg.contains("no transport configured")) {
+            return "В профиле не выбран способ подключения.";
+        }
+        return "Не удалось прочитать профиль. Проверьте QR-код или файл.";
     }
 
     private String validateYaml(String yaml) {
@@ -464,6 +693,7 @@ public class MainActivity extends Activity {
             Mobile.describeConfig(yaml);
             return null;
         } catch (Throwable t) {
+            Log.w(TAG, "config validation: " + t.getMessage());
             return friendlyConfigError(String.valueOf(t.getMessage()));
         }
     }
@@ -474,17 +704,111 @@ public class MainActivity extends Activity {
         }
         String clean = yaml.trim();
         if (clean.isEmpty()) {
-            Toast.makeText(this, "Пустой конфиг", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Пустой профиль", Toast.LENGTH_SHORT).show();
             return;
         }
         String err = validateYaml(clean);
         if (err != null) {
+            Log.w(TAG, "profile rejected: " + err);
             Toast.makeText(this, err, Toast.LENGTH_LONG).show();
             return;
         }
-        configEditor.setText(clean + "\n");
-        saveConfig(clean + "\n");
-        Toast.makeText(this, toast, Toast.LENGTH_SHORT).show();
+        String stored = clean + "\n";
+        try {
+            int idx = findProfileByYaml(stored);
+            if (idx < 0) {
+                JSONObject p = new JSONObject();
+                p.put("name", uniqueProfileName(profileNameFromYaml(clean), -1));
+                p.put("yaml", stored);
+                profiles.put(p);
+                idx = profiles.length() - 1;
+            }
+            activeProfile = idx;
+            persistProfiles();
+        } catch (Throwable t) {
+            Log.w(TAG, "apply profile: " + t);
+        }
+        configEditor.setText(stored);
+        syncClientFile(stored);
+        localError = "";
+        updateProfileSummary();
+        Toast.makeText(this, toast + " · " + activeProfileName(), Toast.LENGTH_SHORT).show();
+    }
+
+    private void selectProfile(int index) {
+        if (index < 0 || index >= profiles.length() || index == activeProfile) {
+            return;
+        }
+        if (TunnelService.isActive()) {
+            Toast.makeText(this, "Сначала отключите VPN, затем смените сервер", Toast.LENGTH_LONG).show();
+            return;
+        }
+        activeProfile = index;
+        String yaml = activeYaml();
+        configEditor.setText(yaml);
+        syncClientFile(yaml);
+        localError = "";
+        persistProfiles();
+        Toast.makeText(this, "Выбран " + activeProfileName(), Toast.LENGTH_SHORT).show();
+    }
+
+    private void showProfilesDialog() {
+        if (profiles == null || profiles.length() == 0) {
+            Toast.makeText(this, "Профилей пока нет — отсканируйте QR-код", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String[] names = new String[profiles.length()];
+        for (int i = 0; i < names.length; i++) {
+            JSONObject o = profiles.optJSONObject(i);
+            names[i] = o == null ? "Профиль" : o.optString("name", "Профиль");
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle("Выберите сервер")
+                .setSingleChoiceItems(names, activeProfile, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        selectProfile(which);
+                        dialog.dismiss();
+                    }
+                })
+                .setNegativeButton("Закрыть", null);
+        if (names.length > 1) {
+            b.setNeutralButton("Удалить", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    deleteActiveProfile();
+                }
+            });
+        }
+        b.show();
+    }
+
+    private void deleteActiveProfile() {
+        if (profiles == null || profiles.length() <= 1) {
+            Toast.makeText(this, "Единственный профиль удалить нельзя", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (TunnelService.isActive()) {
+            Toast.makeText(this, "Сначала отключите VPN", Toast.LENGTH_LONG).show();
+            return;
+        }
+        JSONArray next = new JSONArray();
+        for (int i = 0; i < profiles.length(); i++) {
+            if (i == activeProfile) {
+                continue;
+            }
+            next.put(profiles.opt(i));
+        }
+        profiles = next;
+        if (activeProfile >= profiles.length()) {
+            activeProfile = profiles.length() - 1;
+        }
+        String yaml = activeYaml();
+        configEditor.setText(yaml);
+        syncClientFile(yaml);
+        localError = "";
+        persistProfiles();
+        Toast.makeText(this, "Профиль удалён", Toast.LENGTH_SHORT).show();
     }
 
     private void scanQr() {
@@ -492,18 +816,16 @@ public class MainActivity extends Activity {
             startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN);
             return;
         }
-        // Ask for camera permission on the main screen (not over a camera
-        // SurfaceView); the dialog stays fully clickable on Honor MagicOS.
         requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_CAMERA);
     }
 
     private void showCameraPermissionDialog() {
         new AlertDialog.Builder(this)
                 .setTitle("Нужна камера")
-                .setMessage("Разрешите доступ к камере в настройках приложения, чтобы сканировать QR-код конфига. Можно также импортировать QR-картинку или YAML через «Файл / QR».")
-                .setPositiveButton("Настройки", new android.content.DialogInterface.OnClickListener() {
+                .setMessage("Разрешите доступ к камере в настройках, чтобы сканировать QR-код. Можно также выбрать QR-картинку или файл профиля кнопкой «Файл».")
+                .setPositiveButton("Настройки", new DialogInterface.OnClickListener() {
                     @Override
-                    public void onClick(android.content.DialogInterface dialog, int which) {
+                    public void onClick(DialogInterface dialog, int which) {
                         Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", getPackageName(), null));
                         startActivity(i);
@@ -519,8 +841,7 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_CAMERA) {
             if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 startActivityForResult(new Intent(this, ScanActivity.class), REQ_SCAN);
-            } else if (Build.VERSION.SDK_INT >= 23
-                    && !shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
+            } else if (!shouldShowRequestPermissionRationale(Manifest.permission.CAMERA)) {
                 showCameraPermissionDialog();
             } else {
                 Toast.makeText(this, "Без камеры QR не отсканировать", Toast.LENGTH_LONG).show();
@@ -551,7 +872,7 @@ public class MainActivity extends Activity {
             importBytes(bos.toByteArray());
         } catch (Throwable t) {
             Log.w(TAG, "import file: " + t);
-            Toast.makeText(this, "Не удалось импортировать: " + t.getMessage(), Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Не удалось открыть файл", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -569,25 +890,26 @@ public class MainActivity extends Activity {
             RGBLuminanceSource source = new RGBLuminanceSource(w, h, pixels);
             BinaryBitmap bitmap = new BinaryBitmap(new HybridBinarizer(source));
             Result result = new MultiFormatReader().decode(bitmap);
-            applyYaml(result.getText(), "Конфиг из QR на изображении загружен");
+            applyYaml(result.getText(), "QR распознан");
         } else {
-            applyYaml(new String(data, StandardCharsets.UTF_8), "Конфиг из файла загружен");
+            applyYaml(new String(data, StandardCharsets.UTF_8), "Профиль загружен из файла");
         }
     }
 
     private void connect() {
         String yaml = configEditor.getText().toString();
         if (yaml.trim().isEmpty()) {
-            Toast.makeText(this, "Пустой конфиг", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Профиль пуст", Toast.LENGTH_SHORT).show();
             return;
         }
         String verr = validateYaml(yaml);
         if (verr != null) {
+            localError = verr;
             Toast.makeText(this, verr, Toast.LENGTH_LONG).show();
-            detailText.setText(verr);
-            hintText.setText("Исправьте профиль: «Сканировать QR» или «Файл / QR».");
+            refresh();
             return;
         }
+        localError = "";
         saveConfig(yaml);
         Intent prep = VpnService.prepare(this);
         if (prep != null) {
@@ -603,7 +925,7 @@ public class MainActivity extends Activity {
         svc.setAction(TunnelService.ACTION_START);
         svc.putExtra(TunnelService.EXTRA_CONFIG_PATH, new File(getFilesDir(), "client.yaml").getAbsolutePath());
         svc.putExtra(TunnelService.EXTRA_PASSPHRASE, passphraseEditor.getText().toString());
-        if (android.os.Build.VERSION.SDK_INT >= 26) {
+        if (Build.VERSION.SDK_INT >= 26) {
             startForegroundService(svc);
         } else {
             startService(svc);
@@ -627,6 +949,7 @@ public class MainActivity extends Activity {
         } else if (intent != null && intent.getBooleanExtra("autostart", false)) {
             connect();
         }
+        handleImportQrPath(intent);
     }
 
     @Override
@@ -640,7 +963,7 @@ public class MainActivity extends Activity {
             }
         } else if (requestCode == REQ_SCAN) {
             if (resultCode == RESULT_OK && data != null) {
-                applyYaml(data.getStringExtra(ScanActivity.EXTRA_YAML), "Конфиг из QR загружен");
+                applyYaml(data.getStringExtra(ScanActivity.EXTRA_YAML), "QR распознан");
             }
         } else if (requestCode == REQ_FILE) {
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
@@ -656,13 +979,44 @@ public class MainActivity extends Activity {
         return String.format(Locale.ROOT, "%.2f ГБ", bytes / (1024.0 * 1024.0 * 1024.0));
     }
 
+    private void styleToggle(boolean active) {
+        if (!active) {
+            toggleBtn.setText("Подключить");
+            toggleBtn.setTextColor(INK);
+            toggleBtn.setBackground(rounded(SAGE, 13, 0));
+            setIcon(toggleBtn, R.drawable.ic_power, INK, 19);
+            toggleBtn.setEnabled(true);
+            toggleBtn.setAlpha(1f);
+        } else if (TunnelService.isActive()) {
+            boolean connected = false;
+            try {
+                connected = new JSONObject(TunnelService.status()).optBoolean("connected", false);
+            } catch (Throwable ignored) {
+            }
+            if (connected) {
+                toggleBtn.setText("Отключить");
+                toggleBtn.setTextColor(PAPER);
+                toggleBtn.setBackground(rounded(RAISED, 13, LINE));
+                setIcon(toggleBtn, R.drawable.ic_power, EMBER, 19);
+                toggleBtn.setEnabled(true);
+                toggleBtn.setAlpha(1f);
+            } else {
+                toggleBtn.setText("Подключение…");
+                toggleBtn.setTextColor(AMBER);
+                toggleBtn.setBackground(rounded(RAISED, 13, LINE));
+                setIcon(toggleBtn, R.drawable.ic_power, AMBER, 19);
+                toggleBtn.setEnabled(false);
+                toggleBtn.setAlpha(0.85f);
+            }
+        }
+    }
+
     private void refresh() {
         String raw = TunnelService.status();
         String logs = TunnelService.logs();
         boolean active = TunnelService.isActive();
         boolean connected = false;
         String ip = "";
-        String gw = "";
         String err = "";
         double rtt = 0;
         long rx = 0;
@@ -671,7 +1025,6 @@ public class MainActivity extends Activity {
             JSONObject o = new JSONObject(raw);
             connected = o.optBoolean("connected", false);
             ip = o.optString("ip", "");
-            gw = o.optString("gateway", "");
             err = o.optString("error", "");
             if (err.isEmpty()) {
                 err = o.optString("run_error", "");
@@ -684,36 +1037,42 @@ public class MainActivity extends Activity {
             tx = o.optLong("tx_bytes", 0);
         } catch (Throwable ignored) {
         }
+        if (!localError.isEmpty()) {
+            err = localError;
+        }
 
         if (connected) {
-            stateDot.setTextColor(SAGE);
+            shieldIcon.setColorFilter(SAGE);
             stateText.setTextColor(SAGE);
-            stateText.setText("Подключено");
-            detailText.setText(ip + "  →  " + gw + "  ·  vibe-vpn");
-            hintText.setText("Трафик устройства идёт через VPN-сервер.");
+            stateText.setText("Защищено");
+            detailText.setText("VPN-адрес " + ip);
+            hintText.setText("Трафик устройства идёт через ваш сервер");
         } else if (active) {
-            stateDot.setTextColor(AMBER);
+            shieldIcon.setColorFilter(AMBER);
             stateText.setTextColor(AMBER);
             stateText.setText("Подключение…");
-            detailText.setText("Ожидаем рукопожатие и адрес в туннеле");
-            hintText.setText("VPN уже поднимается, это занимает пару секунд.");
+            detailText.setText("Устанавливаем соединение");
+            hintText.setText("Обычно это занимает пару секунд");
         } else {
-            stateDot.setTextColor(EMBER);
+            shieldIcon.setColorFilter(MUTED);
             stateText.setTextColor(PAPER);
-            stateText.setText("Отключено");
-            detailText.setText(err.isEmpty() ? "VPN-туннель не запущен" : err);
-            hintText.setText(err.isEmpty()
-                    ? "При первом подключении Android спросит разрешение VPN."
-                    : "Проверьте профиль и повторите подключение.");
+            stateText.setText("Не подключено");
+            if (!err.isEmpty()) {
+                detailText.setText(err);
+                hintText.setText("Проверьте профиль или выберите другой сервер");
+            } else {
+                detailText.setText("VPN выключен");
+                hintText.setText("Нажмите «Подключить», чтобы включить VPN");
+            }
         }
+        styleToggle(active);
         rxValue.setText(fmtBytes(rx));
         txValue.setText(fmtBytes(tx));
         rttValue.setText(rtt > 0 ? String.format(Locale.ROOT, "%.0f мс", rtt) : "—");
-        connectBtn.setEnabled(!active);
-        connectBtn.setAlpha(active ? 0.35f : 1f);
-        disconnectBtn.setEnabled(active);
-        disconnectBtn.setAlpha(active ? 1f : 0.35f);
-        logsView.setText(logs == null || logs.trim().isEmpty() ? "Событий пока нет." : logs);
+        if (logsView != null) {
+            logsView.setText(logs == null || logs.trim().isEmpty() ? "Событий пока нет." : logs);
+        }
+        updateProfileSummary();
     }
 
     @Override

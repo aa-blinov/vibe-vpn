@@ -75,6 +75,21 @@ container). The fuzz targets CI runs are `FuzzSealOpen` in
   local test server, `/dev/net/tun` + `--privileged`. On WSL with a <1500 MTU
   tunnel, clamp TCP MSS (see `clients/android/README.md`) if package downloads
   stall.
+- **Android multiple profiles and UX rules.** Profiles live as a JSON array in
+  SharedPreferences (`profiles`, `active_profile`) and the active YAML is
+  mirrored to `files/client.yaml`; `applyYaml` adds/selects by content and
+  names a profile from the `server:` line (`uniqueProfileName` suffix on
+  collision), switching/deleting is blocked while VPN is active, and fresh
+  installs keep `activeProfile=-1` (no template profile until a QR/file/manual
+  profile is added. The UI uses vector drawables in `res/drawable` (portal
+  brand mark `ic_portal`, `ic_power`, `ic_qr`, `ic_file`, `ic_edit`,
+  `ic_download`, `ic_upload`, `ic_ping`, `ic_log`, monochrome
+  `ic_notification`) and a portal-mark adaptive launcher icon in
+  `res/mipmap-anydpi-v26`/`v33` (background gradient + foreground arch with
+  ember core; text-only header so the mark is not duplicated), one primary
+  toggle button, and collapsed-by-default manual editor and log. Keep
+  user-facing copy friendly and Russian; map Go YAML errors through `friendlyConfigError` instead of
+  showing raw `go.Universe$proxyerror` text.
 - **Android edge-to-edge and scanner details.** targetSdk 35 gets enforced
   edge-to-edge on Android 15/16: both activities call
   `setDecorFitsSystemWindows(false)` after `getWindow().getDecorView()` (so

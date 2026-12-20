@@ -177,8 +177,12 @@ Confirmed by the code:
   over `internal/session` and the shared `internal/clientdial` dialer inside a
   Java `VpnService` app in the speech-diary night/paper/ember/sage palette.
   The app edits a client YAML, scans it from a camera QR code or a QR image
-  file (ZXing Core 3.5.3), connects/disconnects,
-  shows live status/logs and a foreground notification; the VpnService TUN fd
+  file (ZXing Core 3.5.3), keeps multiple server profiles (QR/file import adds
+  or selects one, «Профили» switches/deletes, active profile copied to
+  `files/client.yaml`), connects/disconnects, uses a custom portal-mark
+  adaptive launcher icon, vector icons, one primary
+  Connect/Disconnect button, collapsible manual editor/log and friendly
+  Russian errors, shows live status/logs and a foreground notification; the VpnService TUN fd
   is adapted by `tun.OpenFD`. It requires `client_ip` (Android must add the
   tunnel address/routes before `establish()`); the address travels in the
   encrypted handshake3 payload as a preferred IPv4 hint and the server honors
